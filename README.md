@@ -2,16 +2,42 @@
 
 Rust (Tauri) ile yazılmış, internet gerektirmeyen (paket indirme hariç) bir **Overleaf alternatifi**.
 
-## Kurulum (masaüstü uygulaması)
+## İndir
+
+Windows kurulum dosyası **[Releases](../../releases/latest)** sayfasında: `Fare LaTeX Editor_x.y.z_x64-setup.exe`
+dosyasını indirip çalıştırın. Yönetici izni gerekmez; program Başlat menüsüne ve masaüstüne eklenir,
+Ayarlar → Uygulamalar bölümünden kaldırılabilir.
+
+Kurulum dosyası dijital olarak imzalı olmadığından Windows "Windows bilgisayarınızı korudu" uyarısı
+gösterebilir: **Ek bilgi → Yine de çalıştır** ile devam edin.
+
+## Kaynaktan derleme
+
+Gerekenler: [Rust](https://rustup.rs) (stable, MSVC) ve Windows 10/11 (WebView2).
+
+```powershell
+cargo build --release
+```
+
+Programı bu bilgisayara kısayollarıyla kurmak için:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Program `%LOCALAPPDATA%\Programs\Fare LaTeX Editor\Fare LaTeX Editor.exe` konumuna kurulur; **Masaüstü** ve **Başlat menüsünde**
-"Fare LaTeX Editor" kısayolu oluşturulur (yönetici izni gerekmez). Kaynak koddan güncelledikten sonra betiği yeniden çalıştırın.
+## Yeni sürüm yayınlama
 
-Geliştirme sırasında doğrudan çalıştırmak için: `cargo build --release` ve `.\target\release\fare-latex-editor.exe`.
+`tauri.conf.json` ve `Cargo.toml` içindeki `version` değerini artırıp commit'leyin, ardından aynı numarayla
+bir etiket gönderin. GitHub Actions ([release.yml](.github/workflows/release.yml)) kurulum dosyasını derleyip
+Release'e ekler:
+
+```powershell
+git tag v1.1.0
+```
+
+```powershell
+git push origin v1.1.0
+```
 
 ## İlk kullanım
 

@@ -1,0 +1,51 @@
+# Yeni bir sürüm etiketi (ör. v1.0.0) gönderildiğinde Windows kurulum dosyasını (setup.exe)
+# derler ve aynı adlı bir GitHub Release'e ekler.
+#
+#   git tag v1.0.0
+#   git push origin v1.0.0
+#
+# Etiketteki numara tauri.conf.json ve Cargo.toml içindeki "version" ile aynı olmalıdır.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Yalnızca bu deponun Release'ini oluşturmak için gereken yetki
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@^2
+          tagName: ${{ github.ref_name }}
+          releaseName: "Fare LaTeX Editor ${{ github.ref_name }}"
+          releaseBody: |
+            ## Kurulum
+            Aşağıdaki **Assets** bölümünden `..._x64-setup.exe` dosyasını indirip çalıştırın.
+            Yönetici izni gerekmez; program Başlat menüsüne ve masaüstüne eklenir.
+
+            Kurulum dosyası dijital olarak imzalı olmadığı için Windows "Windows bilgisayarınızı korudu"
+            uyarısı gösterebilir: **Ek bilgi → Yine de çalıştır** ile devam edin.
+
+            İlk açılışta LaTeX derleme motoru (Tectonic, ~22 MB) tek tıkla kurulur; eksik LaTeX
+            paketleri ilk derlemede kendiliğinden indirilir.
+          releaseDraft: false
+          prerelease: false
