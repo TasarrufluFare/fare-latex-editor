@@ -1,100 +1,153 @@
-# Fare LaTeX Editor — Yerel LaTeX Editörü
+# Fare LaTeX Editor
 
-Rust (Tauri) ile yazılmış, internet gerektirmeyen (paket indirme hariç) bir **Overleaf alternatifi**.
+Bilgisayarınızda çalışan, Overleaf benzeri bir LaTeX editörü. Solda `.tex` dosyanızı yazarsınız, sağda PDF
+çıktısını görürsünüz. Hesap açmanız ya da dosyalarınızı bir sunucuya yüklemeniz gerekmez; projeleriniz
+kendi bilgisayarınızdaki klasörlerde durur ve internet olmadan da çalışabilirsiniz.
 
-## İndir
+- Yazdıkça otomatik kaydeder, **Ctrl+S** ile derleyip PDF'i hemen gösterir.
+- Eksik LaTeX paketlerini ilk kullanımda kendiliğinden indirir; ayrıca bir şey kurmanız gerekmez.
+- Hataları Türkçe açıklamalarıyla listeler ve tıklayınca ilgili satıra götürür.
+- PDF'te çift tıklayınca o yazının kaynaktaki satırına gider.
+- Overleaf ya da dergilerden indirdiğiniz zip şablonlarını doğrudan açar.
 
-Windows kurulum dosyası **[Releases](../../releases/latest)** sayfasında: `Fare LaTeX Editor_x.y.z_x64-setup.exe`
-dosyasını indirip çalıştırın. Yönetici izni gerekmez; program Başlat menüsüne ve masaüstüne eklenir,
-Ayarlar → Uygulamalar bölümünden kaldırılabilir.
+## İndirme ve kurulum
 
-Kurulum dosyası dijital olarak imzalı olmadığından Windows "Windows bilgisayarınızı korudu" uyarısı
-gösterebilir: **Ek bilgi → Yine de çalıştır** ile devam edin.
+Windows 10 veya 11 gerekir.
 
-## Kaynaktan derleme
+1. **[Son sürümü indirin](../../releases/latest)**: sayfadaki *Assets* bölümünden
+   `Fare LaTeX Editor_..._x64-setup.exe` dosyasını indirin.
+2. İndirdiğiniz dosyayı çalıştırıp kurulumu tamamlayın. Yönetici izni gerekmez.
+3. Programı Başlat menüsünden ya da masaüstündeki **Fare LaTeX Editor** kısayolundan açın.
 
-Gerekenler: [Rust](https://rustup.rs) (stable, MSVC) ve Windows 10/11 (WebView2).
+**"Windows bilgisayarınızı korudu" uyarısı çıkarsa:** Kurulum dosyası dijital olarak imzalı olmadığı için
+Windows bu uyarıyı gösterebilir. **Ek bilgi**'ye, ardından **Yine de çalıştır**'a tıklayın.
 
-```powershell
-cargo build --release
-```
+## İlk açılış
 
-Programı bu bilgisayara kısayollarıyla kurmak için:
+Belgeleri PDF'e çevirmek için bir LaTeX derleme motoru gerekir. İlk açılışta program bunu sorar:
+**Tectonic'i kur** düğmesine basmanız yeterli (yaklaşık 22 MB, tek seferlik). İlk derleme, temel LaTeX
+dosyaları indirildiği için birkaç dakika sürebilir; sonrakiler birkaç saniyede biter.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+Bilgisayarınızda MiKTeX veya TeX Live zaten kuruluysa program onları kendiliğinden bulur ve kullanır.
 
-## Yeni sürüm yayınlama
+## Proje açmak
 
-`tauri.conf.json` ve `Cargo.toml` içindeki `version` değerini artırıp commit'leyin, ardından aynı numarayla
-bir etiket gönderin. GitHub Actions ([release.yml](.github/workflows/release.yml)) kurulum dosyasını derleyip
-Release'e ekler:
+Ana ekranda üç seçenek vardır:
 
-```powershell
-git tag v1.1.0
-```
+- **Yeni proje:** Hazır bir şablondan başlar: Makale (Türkçe), Rapor / Tez, Sunum (Beamer),
+  IEEE Konferans Makalesi ya da Boş belge.
+- **Zip'ten içe aktar:** Overleaf'ten ya da bir derginin sitesinden indirdiğiniz şablon zip'ini açar.
+- **Klasör aç:** Bilgisayarınızdaki mevcut bir LaTeX klasörünü açar.
 
-```powershell
-git push origin v1.1.0
-```
+Bir zip dosyasını ya da klasörü program penceresine sürükleyip bırakmak da yeterlidir. Son açtığınız
+projeler ana ekranda listelenir. Yeni projeler varsayılan olarak `Belgeler\Fare LaTeX Projeleri`
+klasörüne kaydedilir.
 
-## İlk kullanım
+## Yazmak ve derlemek
 
-1. Uygulamayı açın. LaTeX motoru yoksa **Motoru Kur** düğmesi çıkar → tek tıkla **Tectonic** indirilir (~22 MB).
-   Tectonic, `\usepackage{…}` ile yazdığınız paketleri derleme sırasında **otomatik indirir** (tam TeX Live deposu).
-2. **Zip'ten İçe Aktar** ile bir şablon zip'i (ör. `TestSample\IEEE-...zip`) ya da **Yeni Proje** ile hazır şablon açın.
-3. Yazın; dosyalar otomatik kaydedilir. **Ctrl+S** ya da **Derle** düğmesi PDF'i sağda gösterir.
+- Dosyalar siz yazdıkça otomatik kaydedilir.
+- **Derle** düğmesi ya da **Ctrl+S** belgeyi derler; PDF sağda güncellenir ve kaldığınız sayfada kalır.
+- Birden fazla `.tex` dosyası varsa hangisinin derleneceğini üst çubuktaki **ana dosya** listesinden seçin.
+  Dosya panelinde bir `.tex` dosyasına sağ tıklayıp **Ana dosya yap** da diyebilirsiniz.
+- Derleyiciyi üst çubuktan değiştirebilirsiniz. Ne seçeceğinizi bilmiyorsanız **Otomatik** kalsın.
+- Kaynakça (`.bib`), içindekiler ve çapraz başvurular için gereken tekrar derlemeler kendiliğinden yapılır.
+- Resim ve başka dosyaları eklemek için dosya panelindeki **Ekle** düğmesini kullanın ya da dosyaları
+  pencereye sürükleyin.
+- `\` yazınca komutlar, `\begin{` yazınca ortamlar, `\ref{` ve `\cite{` içinde etiketler ve kaynaklar önerilir.
+  Bir ortam seçildiğinde kapanış satırı (`\end{…}`) da eklenir.
 
-MiKTeX veya TeX Live kuruluysa otomatik algılanır; **pdfLaTeX / XeLaTeX / LuaLaTeX** seçilebilir
-(BibTeX/Biber/MakeIndex ve tekrar derlemeler otomatik yapılır).
+### Hatalar
 
-## Özellikler
+Derleme bittiğinde PDF'in üstündeki durum yazısı sonucu gösterir ("Derlendi", "2 hata" gibi). Bu yazıya
+tıklayınca hatalar ve uyarılar listelenir:
 
-- Sözdizimi renklendirme, otomatik tamamlama (komutlar, ortamlar, `\ref`/`\cite` etiketleri, paketler, dosyalar)
-- Dosya ağacı: yeni dosya/klasör, yeniden adlandırma, Geri Dönüşüm Kutusu'na silme, sürükle-bırak ile dosya ekleme
-- PDF önizleme (pdf.js): yakınlaştırma, metin seçme, tıklanabilir bağlantılar, derlemeden sonra konum korunur
-- **SyncTeX**: PDF'te çift tıklama → kaynak satırı; **Ctrl+.** → imlecin PDF'teki yeri
-- Hata paneli: hata/uyarılar Türkçe açıklamalarla, tıklayınca ilgili satıra gider; eksik paket için tek tık kurulum
-- Paket yöneticisi: CTAN araması, MiKTeX/TeX Live/Tectonic ile kurulum, CTAN'dan doğrudan yerel kurulum,
-  kendi `.sty/.cls` dosyalarınızı tüm projelerde kullanma
-- Ana hat (bölüm listesi), biçimlendirme araç çubuğu, açık/koyu tema
-- Türkçe eski dosyalar (Windows-1254) ve CRLF satır sonları korunarak kaydedilir
-- Projeyi zip olarak dışa aktarma, PDF'i kaydetme
+- Her hatanın altında Türkçe bir açıklama ve çözüm önerisi bulunur.
+- Hataya tıklayınca ilgili dosya ve satır açılır; hatalı satırlar editörde de işaretlenir.
+- Eksik bir paket yüzünden hata alırsanız **"… paketini kur"** düğmesiyle tek tıkla kurabilirsiniz.
+- Hatalar olsa bile mümkünse PDF yine üretilir.
+
+### PDF önizleme
+
+- **Yakınlaştırma:** Touchpad'de iki parmakla sıkıştırın ya da Ctrl+fare tekerleğini kullanın.
+  Üst çubuktaki **−** / **+** ve yakınlaştırma listesi de işe yarar.
+- **Kaynağa gitme:** PDF'te bir yere çift tıklayınca o kısmın yazıldığı satır açılır. Tersi için editörde
+  **Ctrl+.** (ya da **Konuma git**) imlecin bulunduğu yeri PDF'te gösterir.
+- **Arama:** PDF'e tıkladıktan sonra **Ctrl+F** ile PDF içinde arayabilirsiniz.
+- **Kaydetme:** **Kaydet** düğmesi ya da **Menü → PDF'i farklı kaydet…** PDF'i istediğiniz yere kaydeder.
+
+### Bul ve değiştir
+
+Editördeyken **Ctrl+F** arama kutusunu, **Ctrl+H** bul ve değiştir kutusunu açar. Kutudaki seçenekler:
+
+- **Aa**: büyük/küçük harfe duyarlı arama
+- **ab|**: yalnızca tam kelime
+- **.\***: düzenli ifade
+
+**Tümünü değiştir** ile yapılan değişiklikler tek bir **Ctrl+Z** ile geri alınabilir.
+
+## LaTeX paketleri
+
+Çoğu zaman hiçbir şey yapmanız gerekmez: `\usepackage{…}` ile yazdığınız paket ilk derlemede kendiliğinden
+indirilir. Elle kurmak için üst çubuktaki **Paketler** düğmesini kullanın:
+
+- Paket adını yazıp **Kur**'a basın ya da CTAN'da arayın.
+- Kendi `.sty` / `.cls` dosyalarınızı eklerseniz bütün projelerinizde kullanılabilir.
+
+## Görünüm
+
+**Menü → Ayarlar** bölümünden şunları değiştirebilirsiniz:
+
+- **Renk teması:** Batı, Batı gecesi, Orman, Nötr açık, Nötr koyu
+- **Tek tek renkler:** vurgu, çubuklar, editör zemini, dosya paneli, yazı ve PDF zemini
+- **Editör:** yazı boyutu ve satır kaydırma
+
+Editörün yazı boyutunu hızlıca değiştirmek için alt çubuğun sağındaki **− 15 +** düğmelerini
+kullanabilirsiniz; sayıya tıklamak varsayılan boyuta döndürür. Dosya panelini **Dosyalar** düğmesi ya da
+**Ctrl+Shift+E** ile gizleyip editöre daha fazla yer açabilirsiniz.
 
 ## Klavye kısayolları
 
 | Kısayol | İşlev |
 |---|---|
-| Ctrl+S / Ctrl+Enter | Kaydet ve derle (Ctrl+Shift+S: temizleyip derle) |
+| Ctrl+S | Kaydet ve derle |
+| Ctrl+Shift+S | Ara dosyaları silip baştan derle |
+| Ctrl+F / Ctrl+H | Bul / Bul ve değiştir (PDF'e tıkladıysanız Ctrl+F PDF içinde arar) |
 | Ctrl+. | İmlecin yerini PDF'te göster |
-| Ctrl+Space | Otomatik tamamlama |
+| PDF'te çift tıklama | O yazının kaynaktaki satırına git |
+| Ctrl+Space | Otomatik tamamlama önerileri |
 | Ctrl+B / Ctrl+I | Kalın / İtalik |
-| Ctrl+/ | Yorum satırı |
-| Ctrl+F / Ctrl+H | Editörde bul / bul ve değiştir kutusu (Enter: sonraki, F3 / Shift+F3, Alt+C/W/R: harf duyarlı / tam kelime / düzenli ifade, Ctrl+Alt+Enter: tümünü değiştir) |
+| Ctrl+/ | Satırı yorum yap / yorumu kaldır |
 | Ctrl+G | Satıra git |
-| Ctrl+F (PDF'e tıkladıktan sonra) | PDF içinde ara (Enter: sonraki, Shift+Enter: önceki) |
-| Ctrl+tekerlek / touchpad sıkıştırma | PDF'te imleç etrafında yakınlaştır; editörde yazı boyutu |
+| Ctrl+D | Satırı çoğalt |
+| Ctrl+Z / Ctrl+Y | Geri al / Yinele |
+| Ctrl + / Ctrl − / Ctrl+0 | Editörde yazı boyutu; PDF'e tıkladıysanız PDF yakınlaştırma |
 | Ctrl+Shift+E | Dosya panelini gizle / göster |
 
-Renk teması ve tek tek arayüz renkleri **Ayarlar → Görünüm** bölümünden değiştirilebilir.
+Programın içinde de **Menü → Klavye kısayolları** altında bu liste bulunur.
 
-## Klasörler
+## Sık karşılaşılan sorunlar
 
-- Ayarlar, Tectonic, yerel paketler, derleme çıktıları: `%LOCALAPPDATA%\FareLatexEditor`
-  (derleme ara dosyaları proje klasörünüzü kirletmez)
-- Yeni projeler: `Belgeler\Fare LaTeX Projeleri` (Ayarlar'dan değiştirilebilir)
+**Bir paket bulunamadı hatası alıyorum.**
+Hata listesindeki **"… paketini kur"** düğmesine basın ya da **Paketler** penceresinden paketi kurun.
+İnternet bağlantınızın açık olduğundan emin olun.
 
-## Kaynak kod
+**Kaynakçam boş çıkıyor (biblatex kullanıyorum).**
+Yerleşik motor Biber programını çalıştıramaz. Belgenizde `\usepackage[backend=bibtex]{biblatex}` yazın
+ya da MiKTeX/TeX Live kurup derleyiciyi **pdfLaTeX** yapın.
 
-| Dosya | İçerik |
-|---|---|
-| `src/compile.rs` | Derleme hattı (Tectonic / pdfLaTeX+BibTeX/Biber döngüsü) |
-| `src/logparse.rs` | LaTeX günlük ayrıştırıcı |
-| `src/synctex.rs` | SyncTeX ayrıştırıcı (ileri/geri arama) |
-| `src/engine.rs` | Motor bulma ve Tectonic kurulumu |
-| `src/packages.rs` | CTAN / paket yönetimi |
-| `src/project.rs` | Dosya işlemleri, zip, şablonlar |
-| `ui/` | Arayüz (CodeMirror 5, pdf.js 3 — `ui/vendor` içinde, çevrimdışı) |
+**Türkçe belgede biblatex veya TikZ garip hatalar veriyor.**
+`\usepackage[turkish]{babel}` satırını `\usepackage[turkish,shorthands=:!]{babel}` olarak değiştirin.
+Programın Türkçe şablonları zaten böyle gelir.
 
-Testler: `cargo test --release`
+**Derleme garip hatalarla takılıyor.**
+**Derle** düğmesinin yanındaki oktan **Temizleyip yeniden derle**'yi seçin (Ctrl+Shift+S).
+
+**`minted` gibi dış program çalıştıran paketler çalışmıyor.**
+**Derle** düğmesinin yanındaki oktan **Shell-escape** seçeneğini açın. Bu seçenek belgenin bilgisayarınızda
+komut çalıştırmasına izin verir; yalnızca güvendiğiniz projelerde açın.
+
+## Kaldırma
+
+**Ayarlar → Uygulamalar → Yüklü uygulamalar** listesinden *Fare LaTeX Editor*'ü kaldırın.
+Projeleriniz silinmez. Programın ayarları, indirilen derleme motoru ve paketler
+`%LOCALAPPDATA%\FareLatexEditor` klasöründe durur; tamamen temizlemek isterseniz bu klasörü de silebilirsiniz.
