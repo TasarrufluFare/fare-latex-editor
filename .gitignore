@@ -1,0 +1,14 @@
+# Derleme çıktıları
+/target
+/gen
+
+# Test dosyaları
+/TestSample/
+
+# Editör / sistem dosyaları
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

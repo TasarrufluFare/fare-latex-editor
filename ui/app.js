@@ -1,0 +1,1893 @@
+'use strict';
+/* Fare LaTeX Editor — arayüz mantığı */
+
+const TAURI = window.__TAURI__;
+const invoke = TAURI.core.invoke;
+const listen = TAURI.event.listen;
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+const app = {
+  settings: null,
+  engine: null,
+  project: null,
+  tree: [],
+  expanded: new Set(),
+  docs: new Map(),
+  current: null,
+  selectedDir: '',
+  compiling: false,
+  pendingCompile: false,
+  lastResult: null,
+  outputLog: '',
+  issuesByFile: new Map(),
+  labels: new Map(),
+  citeKeys: new Map(),
+  cm: null,
+};
+
+const TEXT_EXT = ['tex', 'bib', 'sty', 'cls', 'bst', 'txt', 'md', 'cfg', 'def', 'clo', 'ltx', 'dtx', 'ins', 'bbx', 'cbx', 'csv', 'dat', 'json', 'xml', 'yaml', 'yml', 'lua', 'py', 'r', 'm', 'tikz', 'pgf', 'ist', 'gitignore', 'latexmkrc', 'log', 'svg'];
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'];
+const ext = (p) => { const n = p.split('/').pop(); const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : n.toLowerCase(); };
+const baseName = (p) => p.split('/').pop();
+const dirName = (p) => { const i = p.lastIndexOf('/'); return i >= 0 ? p.slice(0, i) : ''; };
+const joinPath = (d, n) => (d ? `${d}/${n}` : n);
+
+// ====================================================================== Bildirim & modallar
+
+function toast(msg, kind = 'info', ms = 2800) {
+  const el = h('div', { class: `toast ${kind}` }, msg);
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+function openModal({ title, body, buttons = [], wide = false, onClose, closable = true }) {
+  const backdrop = h('div', { class: 'modal-backdrop' });
+  const bodyEl = h('div', { class: 'modal-body' });
+  if (typeof body === 'string') bodyEl.innerHTML = body; else if (body) bodyEl.appendChild(body);
+  const foot = h('div', { class: 'modal-foot' });
+  const modal = h('div', { class: 'modal' + (wide ? ' wide' : '') },
+    h('div', { class: 'modal-head' }, h('h3', {}, title), closable ? h('button', { class: 'icon-btn', title: 'Kapat', onclick: () => close() }, '✕') : null),
+    bodyEl, foot);
+  backdrop.appendChild(modal);
+  let closed = false;
+  const close = (val) => {
+    if (closed) return; closed = true;
+    backdrop.remove();
+    document.removeEventListener('keydown', onKey, true);
+    onClose && onClose(val);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape' && closable) { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  const btnEls = buttons.map((b) => {
+    const el = h('button', { class: 'btn ' + (b.primary ? 'primary' : b.danger ? 'danger' : '') }, b.label);
+    el.addEventListener('click', async () => {
+      if (b.action) {
+        const r = await b.action(el);
+        if (r === false) return;
+      }
+      close(b.value);
+    });
+    foot.appendChild(el);
+    return el;
+  });
+  if (!buttons.length) foot.remove();
+  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop && closable) close(); });
+  $('#modalRoot').appendChild(backdrop);
+  setTimeout(() => { const f = bodyEl.querySelector('input:not([type=checkbox]):not([type=radio]), select, textarea'); if (f) { f.focus(); f.select && f.select(); } }, 30);
+  return { el: modal, body: bodyEl, close, buttons: btnEls };
+}
+
+function confirmDialog(title, message, okLabel = 'Tamam', danger = false) {
+  return new Promise((resolve) => {
+    openModal({
+      title, body: `<p style="margin:0">${message}</p>`,
+      buttons: [{ label: 'Vazgeç', value: false }, { label: okLabel, primary: !danger, danger, value: true }],
+      onClose: (v) => resolve(!!v),
+    });
+  });
+}
+
+function promptDialog(title, label, value = '', placeholder = '') {
+  return new Promise((resolve) => {
+    const input = h('input', { class: 'input', value, placeholder });
+    const body = h('div', { class: 'form-row' }, h('label', {}, label), input);
+    let result = null;
+    const m = openModal({
+      title, body,
+      buttons: [{ label: 'Vazgeç' }, { label: 'Tamam', primary: true, action: () => { result = input.value.trim(); if (!result) return false; } }],
+      onClose: () => resolve(result),
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); m.buttons[1].click(); } });
+    // Uzantıdan önceki kısmı seç
+    setTimeout(() => { const dot = value.lastIndexOf('.'); input.focus(); input.setSelectionRange(0, dot > 0 ? dot : value.length); }, 40);
+  });
+}
+
+async function call(cmd, args, errPrefix) {
+  try {
+    return await invoke(cmd, args);
+  } catch (e) {
+    toast((errPrefix ? errPrefix + ': ' : '') + (e?.message || e), 'error', 5000);
+    throw e;
+  }
+}
+
+// ====================================================================== Başlatma
+
+window.addEventListener('DOMContentLoaded', init);
+
+async function init() {
+  app.settings = await invoke('get_settings');
+  applyTheme();
+  setupHome();
+  setupEditor();
+  setupPdf();
+  setupMenus();
+  setupSplitters();
+  setupShortcuts();
+  setupDragDrop();
+  listen('compile-output', (e) => onCompileOutput(e.payload));
+  listen('app-close-requested', async () => {
+    try { await saveAll(); } catch (_) { /* yine de kapat */ }
+    invoke('quit_app');
+  });
+  window.addEventListener('blur', () => saveAll());
+  await refreshEngine(false);
+  renderRecent();
+}
+
+function applyTheme() {
+  document.body.classList.toggle('theme-dark', app.settings.theme === 'dark');
+  document.body.classList.toggle('theme-light', app.settings.theme !== 'dark');
+  if (app.cm) {
+    app.cm.getWrapperElement().style.fontSize = app.settings.font_size + 'px';
+    app.cm.setOption('lineWrapping', !!app.settings.line_wrap);
+    app.cm.refresh();
+  }
+}
+
+async function updateSettings(patch) {
+  app.settings = await invoke('update_settings', { patch });
+  applyTheme();
+}
+
+// ====================================================================== Motor
+
+async function refreshEngine(refresh) {
+  app.engine = await invoke('engine_info', { refresh });
+  renderEngineCard();
+  updateEngineStatus();
+}
+
+function engineSummary() {
+  const e = app.engine || {};
+  const parts = [];
+  if (e.tectonic) parts.push(`Tectonic${e.tectonic_version ? ' ' + e.tectonic_version.replace(/^tectonic\s*/i, '') : ''}`);
+  if (e.system) parts.push(`${e.system.dist} (${e.system.engines.map(prettyEngine).join(', ')})`);
+  return parts;
+}
+const prettyEngine = (x) => ({ pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX' }[x] || x);
+const engineReady = () => !!(app.engine && (app.engine.tectonic || (app.engine.system && app.engine.system.engines.length)));
+
+function renderEngineCard() {
+  const card = $('#engineCard');
+  card.innerHTML = '';
+  if (engineReady()) {
+    card.classList.remove('warn');
+    card.append(
+      h('span', { class: 'dot' }),
+      h('div', { class: 'eng-text', html: `<b>Derleme motoru hazır:</b> ${esc(engineSummary().join(' · '))}` +
+        (app.engine.tectonic && !app.engine.system ? '<br><span class="muted">Eksik LaTeX paketleri ilk kullanımda otomatik olarak indirilir.</span>' : '') }),
+      h('button', { class: 'btn small', onclick: () => openPackages() }, '📦 Paketler'),
+    );
+  } else {
+    card.classList.add('warn');
+    card.append(
+      h('span', { class: 'dot' }),
+      h('div', { class: 'eng-text', html: '<b>LaTeX derleme motoru bulunamadı.</b> Belgeleri PDF\'e çevirmek için tek tıkla Tectonic\'i kurun (yaklaşık 22 MB). Paketler gerektikçe otomatik indirilir.' }),
+      h('button', { class: 'btn primary', onclick: () => installEngineDialog() }, 'Motoru Kur'),
+    );
+  }
+}
+
+function updateEngineStatus() {
+  const s = engineSummary();
+  $('#sbEngine').textContent = 'Motor: ' + (s.length ? s.join(' · ') : 'kurulu değil');
+}
+
+function installEngineDialog() {
+  return new Promise((resolve) => {
+    const prog = h('div', { class: 'progress' }, h('div'));
+    const msg = h('div', { class: 'progress-msg' }, '');
+    const progWrap = h('div', { class: 'hidden' }, prog, msg);
+    const body = h('div', {},
+      h('p', { html: 'Fare LaTeX Editor belgeleri derlemek için bir TeX motoruna ihtiyaç duyar. Önerilen seçenek <b>Tectonic</b>\'tir:' }),
+      h('ul', { html: '<li>Tek dosya, kurulum gerektirmez (yaklaşık 22 MB)</li><li>Eksik paketleri derleme sırasında <b>otomatik indirir</b> (tam TeX Live paket deposu)</li><li>Kaynakça (BibTeX) ve çapraz başvurular için gereken tekrar derlemeleri kendisi yapar</li>' }),
+      h('div', { class: 'callout', html: 'pdfLaTeX çıktısını birebir isterseniz <a href="#" id="miktexLink">MiKTeX</a> de kurabilirsiniz; Fare LaTeX Editor onu otomatik algılar. İkisi birlikte de kullanılabilir.' }),
+      progWrap,
+    );
+    let busy = false;
+    const m = openModal({
+      title: 'LaTeX derleme motorunu kur', body,
+      buttons: [
+        { label: 'Şimdi değil' },
+        {
+          label: 'Tectonic\'i kur', primary: true, action: async (btn) => {
+            if (busy) return false;
+            busy = true; btn.disabled = true; m.buttons[0].disabled = true;
+            progWrap.classList.remove('hidden');
+            prog.classList.add('indeterminate');
+            const un = await listen('tectonic-progress', (e) => {
+              const p = e.payload;
+              if (p.stage === 'download' && p.total) {
+                prog.classList.remove('indeterminate');
+                prog.firstChild.style.width = Math.round((p.downloaded / p.total) * 100) + '%';
+                msg.textContent = `${p.message} ${(p.downloaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`;
+              } else if (p.stage === 'warmup') {
+                prog.classList.add('indeterminate');
+                msg.textContent = 'Temel LaTeX dosyaları hazırlanıyor (yalnızca ilk sefer): ' + p.message;
+              } else {
+                msg.textContent = p.message;
+              }
+            });
+            try {
+              const v = await invoke('install_tectonic');
+              un();
+              await refreshEngine(true);
+              toast(`${v} kuruldu. Artık derleyebilirsiniz!`, 'ok', 4000);
+              resolve(true);
+              return true;
+            } catch (e) {
+              un();
+              busy = false; btn.disabled = false; m.buttons[0].disabled = false;
+              prog.classList.remove('indeterminate');
+              msg.textContent = 'Hata: ' + e;
+              toast('Kurulum başarısız: ' + e, 'error', 6000);
+              return false;
+            }
+          },
+        },
+      ],
+      onClose: () => resolve(engineReady()),
+    });
+    $('#miktexLink', m.body).addEventListener('click', (e) => { e.preventDefault(); invoke('open_url', { url: 'https://miktex.org/download' }); });
+  });
+}
+
+// ====================================================================== Ana sayfa
+
+function setupHome() {
+  $('#btnNewProject').onclick = newProjectDialog;
+  $('#btnImportZip').onclick = importZipFlow;
+  $('#btnOpenFolder').onclick = async () => {
+    const p = await invoke('pick_folder', { title: 'LaTeX proje klasörünü seçin' });
+    if (p) openProject(p);
+  };
+  $('#homeSettings').onclick = settingsDialog;
+  $('#recentFilter').oninput = renderRecent;
+}
+
+async function renderRecent() {
+  const ul = $('#recentList');
+  const q = ($('#recentFilter').value || '').toLowerCase();
+  ul.innerHTML = '';
+  const items = (app.settings.recent || []).filter((r) => !q || r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q));
+  if (!items.length) {
+    ul.appendChild(h('li', { class: 'empty' }, q ? 'Eşleşen proje yok.' : 'Henüz proje yok. Yeni bir proje oluşturun ya da bir zip içe aktarın.'));
+    return;
+  }
+  for (const r of items) {
+    const date = r.opened_at ? new Date(r.opened_at * 1000).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const missing = h('span', { class: 'r-missing hidden' }, 'Klasör bulunamadı');
+    const li = h('li', { onclick: () => openProject(r.path) },
+      h('span', { style: 'font-size:20px' }, '📁'),
+      h('div', { class: 'r-info' }, h('span', { class: 'r-name' }, r.name), h('span', { class: 'r-path' }, r.path), missing),
+      h('span', { class: 'r-date' }, date),
+      h('button', {
+        class: 'icon-btn', title: 'Listeden kaldır (dosyalar silinmez)', onclick: async (e) => {
+          e.stopPropagation();
+          app.settings = await invoke('remove_recent', { path: r.path });
+          renderRecent();
+        },
+      }, '✕'),
+    );
+    ul.appendChild(li);
+    invoke('path_exists', { path: r.path }).then((ok) => { if (!ok) missing.classList.remove('hidden'); });
+  }
+}
+
+async function newProjectDialog() {
+  const templates = await invoke('templates');
+  const name = h('input', { class: 'input', value: 'Yeni Proje', placeholder: 'Proje adı' });
+  const grid = h('div', { class: 'template-grid' }, templates.map(([id, label], i) =>
+    h('label', {}, h('input', { type: 'radio', name: 'tpl', value: id, checked: i === 0 }), label)));
+  const loc = h('input', { class: 'input', value: app.settings.projects_dir });
+  const body = h('div', {},
+    h('div', { class: 'form-row' }, h('label', {}, 'Proje adı'), name),
+    h('div', { class: 'form-row' }, h('label', {}, 'Şablon'), grid),
+    h('div', { class: 'form-row' }, h('label', {}, 'Konum'),
+      h('div', { class: 'inline' }, loc, h('button', {
+        class: 'btn', onclick: async () => {
+          const p = await invoke('pick_folder', { title: 'Projelerin kaydedileceği klasör' });
+          if (p) loc.value = p;
+        },
+      }, 'Değiştir…')),
+      h('span', { class: 'desc' }, 'Proje bu klasörün içinde yeni bir alt klasör olarak oluşturulur.')),
+  );
+  const m = openModal({
+    title: 'Yeni proje', body,
+    buttons: [{ label: 'Vazgeç' }, {
+      label: 'Oluştur', primary: true, action: async () => {
+        const n = name.value.trim();
+        if (!n) { name.focus(); return false; }
+        const tpl = $('input[name=tpl]:checked', grid).value;
+        try {
+          const path = await call('create_project', { name: n, template: tpl, parent: loc.value.trim() || null }, 'Proje oluşturulamadı');
+          if (loc.value.trim() && loc.value.trim() !== app.settings.projects_dir) await updateSettings({ projects_dir: loc.value.trim() });
+          setTimeout(() => openProject(path), 10);
+        } catch (_) { return false; }
+      },
+    }],
+  });
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') m.buttons[1].click(); });
+}
+
+async function importZipFlow(zipPath) {
+  if (typeof zipPath !== 'string') {
+    const files = await invoke('pick_files', { title: 'İçe aktarılacak zip dosyasını seçin', filterName: 'Zip arşivi', extensions: ['zip'], multiple: false });
+    if (!files.length) return;
+    zipPath = files[0];
+  }
+  try {
+    const path = await call('import_zip', { zipPath }, 'İçe aktarılamadı');
+    toast('Proje içe aktarıldı.', 'ok');
+    openProject(path);
+  } catch (_) { /* toast gösterildi */ }
+}
+
+// ====================================================================== Proje
+
+async function openProject(path) {
+  await saveAll();
+  let info;
+  try { info = await call('open_project', { path }, 'Proje açılamadı'); } catch (_) { return; }
+  app.project = info;
+  app.docs.clear();
+  app.current = null;
+  app.issuesByFile.clear();
+  app.labels.clear(); app.citeKeys.clear();
+  app.expanded = new Set(JSON.parse(localStorage.getItem('expanded:' + info.root) || '[]'));
+  app.lastResult = null;
+  app.outputLog = '';
+  resetPdf();
+  setStatusChip('idle');
+  $('#logsPanel').classList.add('hidden');
+  $('#home').classList.add('hidden');
+  $('#editor').classList.remove('hidden');
+  $('#projectName').textContent = info.name;
+  $('#projectName').title = info.root;
+  document.title = `${info.name} — Fare LaTeX Editor`;
+  $('#compilerSelect').value = info.settings.compiler || 'auto';
+  $('#optShellEscape').checked = !!info.settings.shell_escape;
+  $('#optAutoCompile').checked = !!app.settings.auto_compile;
+  renderMainSelect();
+  await refreshTree();
+  const ps = info.settings;
+  const first = [ps.last_file, ps.main_file].find((f) => f && findNode(f)) || firstTexFile();
+  if (first) await openFile(first); else showNoFile();
+  app.cm.refresh();
+  buildIndex();
+  if (!engineReady()) {
+    const ok = await installEngineDialog();
+    if (!ok) return;
+  }
+  if (app.project && app.project.settings.main_file) compile();
+}
+
+function renderMainSelect() {
+  const sel = $('#mainSelect');
+  sel.innerHTML = '';
+  const c = app.project.candidates.slice();
+  const main = app.project.settings.main_file;
+  if (main && !c.includes(main)) c.unshift(main);
+  if (!c.length) sel.appendChild(h('option', { value: '' }, '(.tex dosyası yok)'));
+  for (const f of c) sel.appendChild(h('option', { value: f, selected: f === main }, f));
+}
+
+async function saveProjectSettings() {
+  if (!app.project) return;
+  await invoke('set_project_settings', { root: app.project.root, ps: app.project.settings });
+}
+
+async function setMainFile(path) {
+  app.project.settings.main_file = path;
+  if (!app.project.candidates.includes(path)) app.project.candidates.unshift(path);
+  renderMainSelect();
+  renderTree();
+  await saveProjectSettings();
+  resetPdf();
+  compile();
+}
+
+async function goHome() {
+  await saveAll();
+  app.project = null;
+  app.current = null;
+  $('#editor').classList.add('hidden');
+  $('#home').classList.remove('hidden');
+  document.title = 'Fare LaTeX Editor';
+  app.settings = await invoke('get_settings');
+  renderRecent();
+  refreshEngine(false);
+}
+
+// ====================================================================== Dosya ağacı
+
+async function refreshTree() {
+  if (!app.project) return;
+  try {
+    app.tree = await invoke('list_tree', { root: app.project.root });
+  } catch (e) {
+    toast('Dosyalar okunamadı: ' + e, 'error');
+    app.tree = [];
+  }
+  renderTree();
+}
+
+function findNode(path, nodes = app.tree) {
+  for (const n of nodes) {
+    if (n.path === path) return n;
+    if (n.is_dir) { const r = findNode(path, n.children); if (r) return r; }
+  }
+  return null;
+}
+
+function firstTexFile(nodes = app.tree) {
+  for (const n of nodes) if (!n.is_dir && ext(n.path) === 'tex') return n.path;
+  for (const n of nodes) if (n.is_dir) { const r = firstTexFile(n.children); if (r) return r; }
+  return null;
+}
+
+function allFiles(nodes = app.tree, out = []) {
+  for (const n of nodes) { if (n.is_dir) allFiles(n.children, out); else out.push(n.path); }
+  return out;
+}
+
+function fileIcon(path) {
+  const e = ext(path);
+  if (e === 'tex') return '📝';
+  if (e === 'bib') return '📚';
+  if (IMG_EXT.includes(e) || e === 'eps') return '🖼️';
+  if (e === 'pdf') return '📕';
+  if (['sty', 'cls', 'bst', 'clo', 'cfg'].includes(e)) return '⚙️';
+  if (e === 'zip') return '🗜️';
+  return '📄';
+}
+
+function renderTree() {
+  const host = $('#fileTree');
+  host.innerHTML = '';
+  if (!app.project) return;
+  const main = app.project.settings.main_file;
+  const walk = (nodes, depth) => {
+    for (const n of nodes) {
+      const open = app.expanded.has(n.path);
+      const errs = !n.is_dir ? (app.issuesByFile.get(n.path) || []).filter((x) => x.level === 'error').length : 0;
+      const row = h('div', {
+        class: 'tree-row' + (n.path === app.current ? ' active' : ''),
+        style: `padding-left:${8 + depth * 14}px`,
+        title: n.path,
+        'data-path': n.path,
+      },
+      h('span', { class: 'twisty' }, n.is_dir ? (open ? '▾' : '▸') : ''),
+      h('span', { class: 'ficon' }, n.is_dir ? (open ? '📂' : '📁') : fileIcon(n.path)),
+      h('span', { class: 'fname' }, n.name),
+      n.path === main ? h('span', { class: 'main-badge', title: 'Ana dosya' }, 'ANA') : null,
+      errs ? h('span', { class: 'err-badge', title: `${errs} hata` }, errs) : null);
+      row.addEventListener('click', () => {
+        if (n.is_dir) {
+          if (open) app.expanded.delete(n.path); else app.expanded.add(n.path);
+          app.selectedDir = n.path;
+          localStorage.setItem('expanded:' + app.project.root, JSON.stringify([...app.expanded]));
+          renderTree();
+        } else {
+          app.selectedDir = dirName(n.path);
+          openFile(n.path);
+        }
+      });
+      row.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); treeContextMenu(e, n); });
+      host.appendChild(row);
+      if (n.is_dir && open) walk(n.children, depth + 1);
+    }
+  };
+  walk(app.tree, 0);
+  if (!app.tree.length) host.appendChild(h('div', { class: 'ol-empty' }, 'Klasör boş.'));
+}
+
+function showContextMenu(e, items) {
+  const menu = $('#contextMenu');
+  menu.innerHTML = '';
+  for (const it of items) {
+    if (it === '-') { menu.appendChild(h('div', { class: 'menu-sep' })); continue; }
+    menu.appendChild(h('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), onclick: () => { hideMenus(); it.action(); } }, it.label));
+  }
+  menu.classList.remove('hidden');
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(e.clientX, window.innerWidth - r.width - 8) + 'px';
+  menu.style.top = Math.min(e.clientY, window.innerHeight - r.height - 8) + 'px';
+}
+
+function treeContextMenu(e, n) {
+  const items = [];
+  if (n && !n.is_dir) {
+    items.push({ label: 'Aç', action: () => openFile(n.path) });
+    if (ext(n.path) === 'tex' && n.path !== app.project.settings.main_file) items.push({ label: 'Ana dosya yap', action: () => setMainFile(n.path) });
+  }
+  const dir = n ? (n.is_dir ? n.path : dirName(n.path)) : '';
+  items.push({ label: 'Yeni dosya…', action: () => newEntry(false, dir) });
+  items.push({ label: 'Yeni klasör…', action: () => newEntry(true, dir) });
+  items.push({ label: 'Bilgisayardan dosya ekle…', action: () => uploadFiles(dir) });
+  if (n) {
+    items.push('-');
+    items.push({ label: 'Yeniden adlandır…', action: () => renameEntry(n) });
+    items.push({ label: 'Klasörde göster', action: () => invoke('reveal_path', { path: app.project.root + '\\' + n.path.replace(/\//g, '\\') }) });
+    items.push('-');
+    items.push({ label: 'Sil', danger: true, action: () => deleteEntry(n) });
+  }
+  showContextMenu(e, items);
+}
+
+async function newEntry(isDir, dir = app.selectedDir) {
+  const name = await promptDialog(isDir ? 'Yeni klasör' : 'Yeni dosya', isDir ? 'Klasör adı' : 'Dosya adı (ör. bolum1.tex, kaynaklar.bib)', isDir ? '' : 'yeni.tex');
+  if (!name) return;
+  if (/[<>:"\\|?*]/.test(name) || name.includes('..')) { toast('Geçersiz ad.', 'error'); return; }
+  const path = joinPath(dir, name);
+  try { await call('create_entry', { root: app.project.root, path, isDir }); } catch (_) { return; }
+  if (dir) app.expanded.add(dir);
+  await refreshTree();
+  if (!isDir) {
+    openFile(path);
+    if (ext(path) === 'tex') { app.project.candidates = await invoke('main_candidates', { root: app.project.root }); renderMainSelect(); }
+  } else {
+    app.expanded.add(path); app.selectedDir = path; renderTree();
+  }
+}
+
+async function uploadFiles(dir = app.selectedDir) {
+  const paths = await invoke('pick_files', { title: 'Projeye eklenecek dosyaları seçin', filterName: null, extensions: null, multiple: true });
+  if (!paths.length) return;
+  await importPaths(paths, dir);
+}
+
+async function importPaths(paths, dir = app.selectedDir) {
+  const existing = paths.map((p) => joinPath(dir, p.split(/[\\/]/).pop())).filter((p) => findNode(p));
+  if (existing.length && !(await confirmDialog('Dosyaların üzerine yazılsın mı?', `Şu dosyalar zaten var ve değiştirilecek:<br><b>${existing.map(esc).join('<br>')}</b>`, 'Üzerine yaz', true))) return;
+  try {
+    const added = await call('import_into', { root: app.project.root, target: dir, paths }, 'Dosyalar eklenemedi');
+    if (dir) app.expanded.add(dir);
+    for (const p of added) {
+      const d = app.docs.get(p);
+      if (d) { app.docs.delete(p); if (app.current === p) { app.current = null; openFile(p); } }
+    }
+    await refreshTree();
+    app.project.candidates = await invoke('main_candidates', { root: app.project.root });
+    renderMainSelect();
+    toast(`${added.length} öğe eklendi.`, 'ok');
+    buildIndex();
+  } catch (_) { /* */ }
+}
+
+async function renameEntry(n) {
+  const name = await promptDialog('Yeniden adlandır', 'Yeni ad', n.name);
+  if (!name || name === n.name) return;
+  if (/[<>:"\\|?*/]/.test(name)) { toast('Geçersiz ad.', 'error'); return; }
+  const to = joinPath(dirName(n.path), name);
+  await saveAll();
+  try { await call('rename_entry', { root: app.project.root, from: n.path, to }); } catch (_) { return; }
+  // Açık belgelerin yollarını güncelle
+  const moved = [];
+  for (const [p, d] of app.docs) {
+    if (p === n.path || p.startsWith(n.path + '/')) moved.push([p, to + p.slice(n.path.length), d]);
+  }
+  for (const [o, nw, d] of moved) { app.docs.delete(o); app.docs.set(nw, d); if (app.current === o) app.current = nw; }
+  const ms = app.project.settings.main_file;
+  if (ms === n.path || ms.startsWith(n.path + '/')) { app.project.settings.main_file = to + ms.slice(n.path.length); await saveProjectSettings(); }
+  await refreshTree();
+  app.project.candidates = await invoke('main_candidates', { root: app.project.root });
+  renderMainSelect();
+  updateEditorHeader();
+}
+
+async function deleteEntry(n) {
+  const ok = await confirmDialog('Silinsin mi?', `<b>${esc(n.path)}</b> ${n.is_dir ? 'klasörü ve içindekiler' : 'dosyası'} Geri Dönüşüm Kutusu'na taşınacak.`, 'Sil', true);
+  if (!ok) return;
+  try { await call('delete_entry', { root: app.project.root, path: n.path }); } catch (_) { return; }
+  for (const p of [...app.docs.keys()]) if (p === n.path || p.startsWith(n.path + '/')) app.docs.delete(p);
+  const wasCurrent = app.current && (app.current === n.path || app.current.startsWith(n.path + '/'));
+  await refreshTree();
+  app.project.candidates = await invoke('main_candidates', { root: app.project.root });
+  if (!findNode(app.project.settings.main_file)) { app.project.settings.main_file = app.project.candidates[0] || ''; await saveProjectSettings(); }
+  renderMainSelect();
+  if (wasCurrent) {
+    app.current = null;
+    const f = app.project.settings.main_file || firstTexFile();
+    if (f) openFile(f); else showNoFile();
+  }
+  toast('Geri Dönüşüm Kutusu\'na taşındı.');
+}
+
+// ====================================================================== Editör
+
+function setupEditor() {
+  CodeMirror.commands.save = () => compile();
+  app.cm = CodeMirror($('#cmHost'), {
+    value: '',
+    mode: 'stex',
+    lineNumbers: true,
+    lineWrapping: true,
+    matchBrackets: true,
+    autoCloseBrackets: { pairs: '()[]{}', explode: '[]{}' },
+    styleActiveLine: true,
+    indentUnit: 4,
+    tabSize: 4,
+    indentWithTabs: false,
+    inputStyle: 'contenteditable',
+    spellcheck: false,
+    phrases: {
+      'Search:': 'Ara:', '(Use /re/ syntax for regexp search)': '(Düzenli ifade için /ifade/ yazın)', 'Replace:': 'Değiştir:',
+      'Replace all:': 'Tümünü değiştir:', 'Replace with:': 'Yerine:', 'With:': 'Yerine:', 'Replace?': 'Değiştirilsin mi?',
+      'Yes': 'Evet', 'No': 'Hayır', 'All': 'Tümü', 'Stop': 'Dur', 'Jump to line:': 'Satıra git:',
+      '(Use line:column or scroll% syntax)': '(satır:sütun biçiminde)',
+    },
+    gutters: ['gutter-markers', 'CodeMirror-linenumbers'],
+    highlightSelectionMatches: { minChars: 3, showToken: false, annotateScrollbar: true },
+    extraKeys: {
+      'Ctrl-Space': (cm) => showLatexHint(cm, true),
+      'Ctrl-/': 'toggleComment',
+      'Ctrl-B': () => formatAction('bold'),
+      'Ctrl-I': () => formatAction('italic'),
+      'Ctrl-H': 'replace',
+      'Ctrl-G': 'jumpToLine',
+      'Ctrl-F': 'findPersistent',
+      'Tab': (cm) => { if (cm.somethingSelected()) cm.indentSelection('add'); else cm.replaceSelection('    ', 'end'); },
+      'Shift-Tab': (cm) => cm.indentSelection('subtract'),
+      'Ctrl-D': (cm) => { const c = cm.getCursor(); cm.replaceRange(cm.getLine(c.line) + '\n', { line: c.line, ch: 0 }); },
+    },
+  });
+  applyTheme();
+  app.cm.on('cursorActivity', updateCursorStatus);
+  app.cm.on('inputRead', (cm, change) => {
+    if (change.origin !== '+input') return;
+    const ch = change.text.join('');
+    const cur = cm.getCursor();
+    const before = cm.getLine(cur.line).slice(0, cur.ch);
+    if (ch === '\\' || /\\[A-Za-z]{1,}$/.test(before) && /[A-Za-z]/.test(ch) ||
+      /\\(ref|eqref|autoref|cref|Cref|pageref|cite[tp]?|parencite|textcite|autocite|begin|usepackage|input|include|includegraphics|bibliography|addbibresource)(\[[^\]]*\])*\{[^}]*$/.test(before)) {
+      showLatexHint(cm, false);
+    }
+  });
+  $$('.fmt button').forEach((b) => b.addEventListener('click', () => { formatAction(b.dataset.fmt); }));
+  $('#btnNewFile').onclick = () => newEntry(false);
+  $('#btnNewFolder').onclick = () => newEntry(true);
+  $('#btnUpload').onclick = () => uploadFiles();
+  $('#btnRefresh').onclick = async () => {
+    await refreshTree();
+    app.project.candidates = await invoke('main_candidates', { root: app.project.root });
+    renderMainSelect();
+    // Dışarıda değişen (kaydedilmemiş değişikliği olmayan) açık dosyaları yeniden yükle
+    for (const [p, d] of [...app.docs]) {
+      if (!d.dirty && findNode(p)) {
+        try {
+          const fc = await invoke('read_file', { root: app.project.root, path: p });
+          if (!fc.binary && fc.content !== d.doc.getValue()) {
+            const c = d.doc.getCursor();
+            d.doc.setValue(fc.content); d.doc.setCursor(c); d.savedGen = d.doc.changeGeneration(); d.dirty = false;
+          }
+        } catch (_) { /* */ }
+      } else if (!findNode(p)) app.docs.delete(p);
+    }
+    buildIndex();
+    toast('Yenilendi.');
+  };
+  $('#fileTree').addEventListener('contextmenu', (e) => { e.preventDefault(); treeContextMenu(e, null); });
+  $('#mainSelect').onchange = (e) => setMainFile(e.target.value);
+  $('#compilerSelect').onchange = async (e) => {
+    app.project.settings.compiler = e.target.value;
+    await saveProjectSettings();
+    compile();
+  };
+}
+
+function modeFor(path) {
+  const e = ext(path);
+  if (['tex', 'sty', 'cls', 'bib', 'ltx', 'dtx', 'ins', 'clo', 'cfg', 'def', 'bbx', 'cbx', 'tikz', 'bst'].includes(e)) return 'stex';
+  return null;
+}
+
+async function openFile(path) {
+  if (!app.project) return;
+  const node = findNode(path);
+  if (!node) return;
+  const e = ext(path);
+  app.current = path;
+  app.project.settings.last_file = path;
+  saveProjectSettings();
+  renderTree();
+  if (IMG_EXT.includes(e) || ['pdf', 'eps', 'zip', 'gz', 'docx', 'xlsx'].includes(e)) {
+    showBinary(path);
+    return;
+  }
+  let d = app.docs.get(path);
+  if (!d) {
+    let fc;
+    try { fc = await invoke('read_file', { root: app.project.root, path }); } catch (err) { toast('Dosya açılamadı: ' + err, 'error'); return; }
+    if (fc.binary) { showBinary(path); return; }
+    const doc = CodeMirror.Doc(fc.content, modeFor(path));
+    d = { doc, encoding: fc.encoding, eol: fc.eol, savedGen: doc.changeGeneration(), dirty: false, timer: null };
+    doc.on('change', () => onDocChange(path));
+    app.docs.set(path, d);
+  }
+  if (app.current !== path) return; // bu arada başka dosya seçildi
+  $('#imagePreview').classList.add('hidden');
+  $('#noFile').classList.add('hidden');
+  $('#cmHost').classList.remove('hidden');
+  $('#editorToolbar .fmt').classList.remove('hidden');
+  if (app.cm.getDoc() !== d.doc) app.cm.swapDoc(d.doc);
+  app.cm.refresh();
+  applyMarkers();
+  updateEditorHeader();
+  updateOutline();
+  updateCursorStatus();
+  app.cm.focus();
+}
+
+async function showBinary(path) {
+  $('#cmHost').classList.add('hidden');
+  $('#noFile').classList.add('hidden');
+  $('#editorToolbar .fmt').classList.add('hidden');
+  const box = $('#imagePreview');
+  box.classList.remove('hidden');
+  box.innerHTML = '';
+  const e = ext(path);
+  const full = app.project.root + '\\' + path.replace(/\//g, '\\');
+  if (IMG_EXT.includes(e)) {
+    try {
+      const url = await invoke('read_image', { root: app.project.root, path });
+      box.appendChild(h('img', { src: url, alt: path }));
+    } catch (_) { box.appendChild(h('div', { class: 'muted' }, 'Önizleme yüklenemedi.')); }
+  } else {
+    box.appendChild(h('div', { class: 'big', style: 'font-size:48px' }, fileIcon(path)));
+    box.appendChild(h('div', { class: 'muted' }, 'Bu dosya metin olarak düzenlenemez.'));
+  }
+  box.appendChild(h('div', {}, h('button', { class: 'btn small', onclick: () => invoke('open_path', { path: full }) }, 'Varsayılan uygulamada aç'),
+    ' ', h('button', { class: 'btn small', onclick: () => navigator.clipboard.writeText(path).then(() => toast('Yol kopyalandı: ' + path)) }, 'Yolu kopyala')));
+  updateEditorHeader();
+  updateOutline();
+}
+
+function showNoFile() {
+  $('#cmHost').classList.add('hidden');
+  $('#imagePreview').classList.add('hidden');
+  $('#noFile').classList.remove('hidden');
+  $('#currentFile').textContent = '';
+  $('#saveState').textContent = '';
+}
+
+function updateEditorHeader() {
+  $('#currentFile').textContent = app.current || '';
+  const d = app.current && app.docs.get(app.current);
+  const st = $('#saveState');
+  if (!d) { st.textContent = ''; $('#sbEncoding').textContent = ''; return; }
+  st.textContent = d.saving ? 'Kaydediliyor…' : d.dirty ? '● Kaydedilmedi' : '✓ Kaydedildi';
+  st.classList.toggle('dirty', d.dirty);
+  $('#sbEncoding').textContent = `${d.encoding === 'windows-1254' ? 'Windows-1254' : 'UTF-8'}${d.encoding === 'utf-8-bom' ? ' (BOM)' : ''} · ${d.eol.toUpperCase()}`;
+}
+
+function updateCursorStatus() {
+  if (!app.current || !app.docs.get(app.current)) { $('#sbCursor').textContent = ''; return; }
+  const c = app.cm.getCursor();
+  $('#sbCursor').textContent = `Satır ${c.line + 1}, Sütun ${c.ch + 1}`;
+}
+
+function onDocChange(path) {
+  const d = app.docs.get(path);
+  if (!d) return;
+  d.dirty = !d.doc.isClean(d.savedGen);
+  if (path === app.current) { updateEditorHeader(); scheduleOutline(); }
+  clearTimeout(d.timer);
+  d.timer = setTimeout(() => saveDoc(path).then(() => {
+    if (app.settings.auto_compile && !app.compiling) scheduleAutoCompile();
+  }), 700);
+}
+
+const scheduleAutoCompile = debounce(() => { if (app.project) compile(); }, 1200);
+
+async function saveDoc(path) {
+  const d = app.docs.get(path);
+  if (!d || !app.project) return;
+  clearTimeout(d.timer);
+  if (d.doc.isClean(d.savedGen)) { d.dirty = false; return; }
+  const gen = d.doc.changeGeneration();
+  d.saving = true;
+  if (path === app.current) updateEditorHeader();
+  try {
+    await invoke('write_file', { root: app.project.root, path, content: d.doc.getValue(), encoding: d.encoding, eol: d.eol });
+    d.savedGen = gen;
+    d.dirty = !d.doc.isClean(gen);
+    indexFile(path, d.doc.getValue());
+  } catch (e) {
+    toast('Kaydedilemedi: ' + e, 'error', 6000);
+  } finally {
+    d.saving = false;
+    if (path === app.current) updateEditorHeader();
+  }
+}
+
+async function saveAll() {
+  if (!app.project) return;
+  for (const p of [...app.docs.keys()]) await saveDoc(p);
+}
+
+// ---------------------------------------------------------------- Biçimlendirme
+
+function wrapSelection(before, after, placeholder = '') {
+  const cm = app.cm;
+  const sel = cm.getSelection();
+  if (sel) {
+    cm.replaceSelection(before + sel + after, 'around');
+  } else {
+    const c = cm.getCursor();
+    cm.replaceRange(before + placeholder + after, c);
+    cm.setSelection({ line: c.line, ch: c.ch + before.length }, { line: c.line, ch: c.ch + before.length + placeholder.length });
+  }
+  cm.focus();
+}
+
+function insertSnippet(text) {
+  // '|' imleç konumu; satır girintisi korunur
+  const cm = app.cm;
+  const c = cm.getCursor();
+  const indent = (cm.getLine(c.line).match(/^\s*/) || [''])[0];
+  const lines = text.split('\n').map((l, i) => (i === 0 ? l : indent + l));
+  const full = lines.join('\n');
+  const idx = full.indexOf('|');
+  const clean = full.replace('|', '');
+  const startIdx = cm.indexFromPos(c);
+  cm.replaceSelection(clean);
+  cm.setCursor(cm.posFromIndex(startIdx + (idx >= 0 ? idx : clean.length)));
+  cm.focus();
+}
+
+async function formatAction(kind) {
+  if (!app.current || !app.docs.get(app.current)) return;
+  const cm = app.cm;
+  const sel = cm.getSelection();
+  switch (kind) {
+    case 'bold': return wrapSelection('\\textbf{', '}');
+    case 'italic': return wrapSelection('\\textit{', '}');
+    case 'math': return wrapSelection('$', '$');
+    case 'section': return wrapSelection('\\section{', '}', sel ? '' : 'Başlık');
+    case 'itemize': return insertSnippet(`\\begin{itemize}\n    \\item ${sel || '|'}\n\\end{itemize}`);
+    case 'enumerate': return insertSnippet(`\\begin{enumerate}\n    \\item ${sel || '|'}\n\\end{enumerate}`);
+    case 'equation': return insertSnippet(`\\begin{equation}\n    ${sel || '|'}\n    \\label{eq:}\n\\end{equation}`);
+    case 'table': return insertSnippet('\\begin{table}[htbp]\n    \\centering\n    \\caption{|}\n    \\label{tab:}\n    \\begin{tabular}{|l|c|r|}\n        \\hline\n        Başlık 1 & Başlık 2 & Başlık 3 \\\\\n        \\hline\n        a & b & c \\\\\n        \\hline\n    \\end{tabular}\n\\end{table}');
+    case 'figure': return figureDialog();
+    case 'cite': insertSnippet('\\cite{|}'); return showLatexHint(cm, true);
+    case 'ref': insertSnippet('\\ref{|}'); return showLatexHint(cm, true);
+    case 'comment': cm.toggleComment(); return cm.focus();
+    case 'find': return cm.execCommand('findPersistent');
+  }
+}
+
+function figureDialog() {
+  const images = allFiles().filter((p) => [...IMG_EXT, 'pdf', 'eps'].includes(ext(p)));
+  if (!images.length) {
+    insertSnippet('\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=0.8\\linewidth]{|}\n    \\caption{}\n    \\label{fig:}\n\\end{figure}');
+    toast('Projede resim yok. Resim eklemek için dosya ağacında ⇪ düğmesini kullanın.');
+    return;
+  }
+  const sel = h('select', {}, images.map((p) => h('option', { value: p }, p)));
+  const width = h('select', {}, [['0.5', '%50'], ['0.8', '%80'], ['1', '%100']].map(([v, l]) => h('option', { value: v, selected: v === '0.8' }, l)));
+  const caption = h('input', { class: 'input', placeholder: 'Şekil açıklaması' });
+  openModal({
+    title: 'Şekil ekle',
+    body: h('div', {}, h('div', { class: 'form-row' }, h('label', {}, 'Resim'), sel), h('div', { class: 'form-row' }, h('label', {}, 'Genişlik'), width),
+      h('div', { class: 'form-row' }, h('label', {}, 'Açıklama'), caption)),
+    buttons: [{ label: 'Vazgeç' }, {
+      label: 'Ekle', primary: true, action: () => {
+        const p = sel.value;
+        const stem = baseName(p).replace(/\.[^.]+$/, '');
+        const w = width.value === '1' ? '\\linewidth' : `${width.value}\\linewidth`;
+        insertSnippet(`\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=${w}]{${p}}\n    \\caption{${caption.value.replace(/[{}]/g, '') || '|'}}\n    \\label{fig:${stem.replace(/[^A-Za-z0-9_-]/g, '')}}\n\\end{figure}`);
+      },
+    }],
+  });
+}
+
+// ---------------------------------------------------------------- Otomatik tamamlama
+
+function showLatexHint(cm, explicit) {
+  cm.showHint({ hint: latexHint, completeSingle: false, closeCharacters: /[\s()\[\]{};>,]/ });
+}
+
+function makeItem(text, display, detail, apply) {
+  return {
+    text, displayText: display,
+    render: (el) => { el.appendChild(document.createTextNode(display)); if (detail) el.appendChild(h('span', { class: 'hint-detail' }, detail)); },
+    hint: apply,
+  };
+}
+
+function latexHint(cm) {
+  const cur = cm.getCursor();
+  const line = cm.getLine(cur.line);
+  const before = line.slice(0, cur.ch);
+  const after = line.slice(cur.ch);
+  let m;
+  const argItems = (prefix, list, detailFn) => {
+    const from = { line: cur.line, ch: cur.ch - prefix.length };
+    const p = prefix.toLowerCase();
+    const items = list.filter((x) => x.toLowerCase().includes(p)).sort((a, b) => (a.toLowerCase().startsWith(p) ? 0 : 1) - (b.toLowerCase().startsWith(p) ? 0 : 1)).slice(0, 80)
+      .map((x) => makeItem(x, x, detailFn ? detailFn(x) : '', (cm2) => {
+        const closing = after.startsWith('}') ? '' : '}';
+        cm2.replaceRange(x + closing, from, cur);
+        cm2.setCursor({ line: cur.line, ch: from.ch + x.length + 1 });
+      }));
+    return items.length ? { list: items, from, to: cur } : null;
+  };
+  if ((m = before.match(/\\(?:ref|eqref|autoref|cref|Cref|pageref|nameref|vref)\{([^}]*)$/))) {
+    return argItems(m[1], [...new Set([...app.labels.values()].flat())], () => 'etiket');
+  }
+  if ((m = before.match(/\\(?:cite[tp]?|parencite|textcite|autocite|footcite|nocite|citeauthor|citeyear)(?:\[[^\]]*\])*\{(?:[^}]*,\s*)?([^,}]*)$/))) {
+    return argItems(m[1], [...new Set([...app.citeKeys.values()].flat())], () => 'kaynak');
+  }
+  if ((m = before.match(/\\usepackage(?:\[[^\]]*\])?\{(?:[^}]*,\s*)?([^,}]*)$/))) {
+    return argItems(m[1], window.LATEX_PACKAGES, () => 'paket');
+  }
+  if ((m = before.match(/\\(input|include|includegraphics|bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]*)$/))) {
+    const kind = m[1];
+    const files = allFiles().filter((p) => {
+      const e = ext(p);
+      if (kind === 'includegraphics') return [...IMG_EXT, 'pdf', 'eps'].includes(e);
+      if (kind === 'bibliography' || kind === 'addbibresource') return e === 'bib';
+      return e === 'tex';
+    }).map((p) => (kind === 'input' || kind === 'include' || kind === 'bibliography') ? p.replace(/\.(tex|bib)$/, '') : p);
+    return argItems(m[2], files, () => 'dosya');
+  }
+  if ((m = before.match(/\\(begin|end)\{([^}]*)$/))) {
+    const isBegin = m[1] === 'begin';
+    const prefix = m[2];
+    const from = { line: cur.line, ch: cur.ch - prefix.length };
+    const p = prefix.toLowerCase();
+    const items = window.LATEX_ENVIRONMENTS.filter(([env]) => env.toLowerCase().startsWith(p)).map(([env, desc, body]) => makeItem(env, env, desc, (cm2) => {
+      const to = after.startsWith('}') ? { line: cur.line, ch: cur.ch + 1 } : cur;
+      if (!isBegin) { cm2.replaceRange(env + '}', from, to); return; }
+      const indent = (line.match(/^\s*/) || [''])[0];
+      const inner = (body || '').split('\n').map((l) => indent + '    ' + l).join('\n');
+      const text = `${env}}\n${inner}\n${indent}\\end{${env}}`;
+      cm2.replaceRange(text, from, to);
+      const firstLine = (body || '').split('\n')[0];
+      cm2.setCursor({ line: cur.line + 1, ch: indent.length + 4 + firstLine.length });
+    }));
+    return items.length ? { list: items, from, to: cur } : null;
+  }
+  if ((m = before.match(/\\([A-Za-z]*\*?)$/))) {
+    const prefix = '\\' + m[1];
+    const from = { line: cur.line, ch: cur.ch - prefix.length };
+    const p = prefix.toLowerCase();
+    const items = window.LATEX_COMMANDS.filter(([c]) => c.toLowerCase().startsWith(p) && c !== prefix).slice(0, 60).map(([c, ins, desc]) => makeItem(c, c, desc, (cm2) => {
+      const idx = ins.indexOf('|');
+      const clean = ins.replace('|', '');
+      cm2.replaceRange(clean, from, cur);
+      const pos = cm2.posFromIndex(cm2.indexFromPos(from) + (idx >= 0 ? idx : clean.length));
+      cm2.setCursor(pos);
+      if (/\\(ref|eqref|cite|autoref|cref|pageref|usepackage|input|include|begin|includegraphics)/.test(c)) setTimeout(() => showLatexHint(cm2, true), 10);
+    }));
+    return items.length ? { list: items, from, to: cur } : null;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- Etiket / kaynak dizini
+
+function indexFile(path, text) {
+  const e = ext(path);
+  if (e === 'tex') {
+    const labels = [];
+    const re = /\\label\{([^}]+)\}/g; let m;
+    const clean = text.split('\n').map((l) => l.replace(/(^|[^\\])%.*$/, '$1')).join('\n');
+    while ((m = re.exec(clean))) labels.push(m[1]);
+    app.labels.set(path, labels);
+    const items = [];
+    const re2 = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g;
+    while ((m = re2.exec(clean))) items.push(m[1]);
+    app.citeKeys.set(path, items);
+  } else if (e === 'bib') {
+    const keys = [];
+    const re = /@\s*(\w+)\s*[{(]\s*([^,\s]+)\s*,/g; let m;
+    while ((m = re.exec(text))) if (!['comment', 'string', 'preamble'].includes(m[1].toLowerCase())) keys.push(m[2]);
+    app.citeKeys.set(path, keys);
+  }
+}
+
+async function buildIndex() {
+  if (!app.project) return;
+  const root = app.project.root;
+  const files = allFiles().filter((p) => ['tex', 'bib'].includes(ext(p))).slice(0, 300);
+  for (const p of files) {
+    if (!app.project || app.project.root !== root) return;
+    const d = app.docs.get(p);
+    if (d) { indexFile(p, d.doc.getValue()); continue; }
+    const n = findNode(p);
+    if (n && n.size > 3_000_000) continue;
+    try { const fc = await invoke('read_file', { root, path: p }); if (!fc.binary) indexFile(p, fc.content); } catch (_) { /* */ }
+  }
+}
+
+// ---------------------------------------------------------------- Ana hat (outline)
+
+function updateOutline() {
+  const host = $('#outline');
+  host.innerHTML = '';
+  const d = app.current && app.docs.get(app.current);
+  if (!d || ext(app.current) !== 'tex') { host.appendChild(h('div', { class: 'ol-empty' }, '—')); return; }
+  const levels = { part: 0, chapter: 0, section: 1, subsection: 2, subsubsection: 3, paragraph: 4, frametitle: 2 };
+  const re = /^[^%]*?\\(part|chapter|section|subsection|subsubsection|paragraph|frametitle)\*?(?:\[[^\]]*\])?\{(.*)$/;
+  const items = [];
+  d.doc.eachLine((lh) => {
+    const m = lh.text.match(re);
+    if (m) {
+      let title = m[2]; let depth = 1; let out = '';
+      for (const ch of title) { if (ch === '{') depth++; if (ch === '}') { depth--; if (depth === 0) break; } out += ch; }
+      items.push({ line: d.doc.getLineNumber(lh), level: levels[m[1]], title: out.replace(/\\[a-zA-Z]+\s*/g, '').replace(/[{}~]/g, ' ').trim() || m[1] });
+    }
+  });
+  if (!items.length) { host.appendChild(h('div', { class: 'ol-empty' }, 'Bu dosyada bölüm yok.')); return; }
+  const minLevel = Math.min(...items.map((i) => i.level));
+  for (const it of items) {
+    host.appendChild(h('div', {
+      class: 'ol-item l' + (it.level - minLevel), style: `padding-left:${12 + (it.level - minLevel) * 12}px`, title: it.title,
+      onclick: () => gotoLine(app.current, it.line + 1),
+    }, it.title));
+  }
+}
+const scheduleOutline = debounce(updateOutline, 600);
+
+async function gotoLine(path, line, flash = true) {
+  if (!path) return;
+  if (app.current !== path || !app.docs.get(path)) await openFile(path);
+  if (app.current !== path) return;
+  const cm = app.cm;
+  const l = Math.max(0, Math.min(cm.lineCount() - 1, (line || 1) - 1));
+  cm.setCursor({ line: l, ch: 0 });
+  const top = cm.charCoords({ line: l, ch: 0 }, 'local').top;
+  cm.scrollTo(null, top - cm.getScrollInfo().clientHeight / 3);
+  if (flash) {
+    const lh = cm.addLineClass(l, 'background', 'cm-flash-line');
+    setTimeout(() => cm.removeLineClass(lh, 'background', 'cm-flash-line'), 1500);
+  }
+  cm.focus();
+}
+
+// ---------------------------------------------------------------- Hata işaretleri
+
+let markedLines = [];
+function applyMarkers() {
+  const cm = app.cm;
+  cm.clearGutter('gutter-markers');
+  for (const lh of markedLines) { cm.removeLineClass(lh, 'background', 'cm-error-line'); cm.removeLineClass(lh, 'background', 'cm-warn-line'); }
+  markedLines = [];
+  const issues = (app.issuesByFile.get(app.current) || []).filter((x) => x.line && x.level !== 'typesetting');
+  const byLine = new Map();
+  for (const it of issues) {
+    const arr = byLine.get(it.line) || [];
+    arr.push(it); byLine.set(it.line, arr);
+  }
+  for (const [line, arr] of byLine) {
+    const l = line - 1;
+    if (l < 0 || l >= cm.lineCount()) continue;
+    const isErr = arr.some((x) => x.level === 'error');
+    const mk = h('div', { class: 'gm ' + (isErr ? 'error' : 'warning'), title: arr.map((x) => x.message).join('\n') }, isErr ? '●' : '▲');
+    cm.setGutterMarker(l, 'gutter-markers', mk);
+    const lh = cm.addLineClass(l, 'background', isErr ? 'cm-error-line' : 'cm-warn-line');
+    markedLines.push(lh);
+  }
+}
+
+// ====================================================================== Derleme
+
+function setStatusChip(kind, text) {
+  const chip = $('#statusChip');
+  chip.className = 'status-chip ' + ({ ok: 'ok', err: 'err', warn: 'warn', busy: 'busy' }[kind] || '');
+  chip.textContent = text || 'Henüz derlenmedi';
+}
+
+function onCompileOutput(text) {
+  app.outputLog += text;
+  const live = $('#liveOutput');
+  const lines = text.split('\n').filter((l) => l.trim());
+  for (const l of lines) live.prepend(h('div', {}, l));
+  while (live.childNodes.length > 8) live.lastChild.remove();
+  const out = $('#tab-output');
+  if (!out.classList.contains('hidden')) { out.textContent = app.outputLog; }
+}
+
+async function compile(clean = false) {
+  if (!app.project) return;
+  if (app.compiling) { app.pendingCompile = true; return; }
+  const main = app.project.settings.main_file;
+  if (!main) { toast('Derlenecek ana .tex dosyası yok. Bir .tex dosyasına sağ tıklayıp "Ana dosya yap" seçin.', 'error', 5000); return; }
+  if (!engineReady()) {
+    const ok = await installEngineDialog();
+    if (!ok) return;
+  }
+  await saveAll();
+  app.compiling = true;
+  app.pendingCompile = false;
+  app.outputLog = '';
+  $('#liveOutput').innerHTML = '';
+  const btn = $('#btnCompile');
+  btn.classList.add('running'); $('.lbl', btn).textContent = 'Derleniyor';
+  setStatusChip('busy', 'Derleniyor…');
+  const overlayTimer = setTimeout(() => $('#compileOverlay').classList.remove('hidden'), 700);
+  let res;
+  try {
+    res = await invoke('compile', {
+      req: { root: app.project.root, main_file: main, compiler: app.project.settings.compiler || 'auto', clean, shell_escape: !!app.project.settings.shell_escape },
+    });
+  } catch (e) {
+    res = { status: 'failure', entries: [{ level: 'error', message: String(e), context: '' }], log: '', output: app.outputLog, notes: [], engine: '', duration_ms: 0 };
+  }
+  clearTimeout(overlayTimer);
+  $('#compileOverlay').classList.add('hidden');
+  btn.classList.remove('running'); $('.lbl', btn).textContent = 'Derle';
+  app.compiling = false;
+  if (!app.project) return;
+
+  if (res.entries.length === 1 && res.entries[0].message === 'NO_ENGINE') {
+    setStatusChip('err', 'Motor yok');
+    await refreshEngine(true);
+    if (await installEngineDialog()) compile(clean);
+    return;
+  }
+  app.lastResult = res;
+  if (!app.outputLog) app.outputLog = res.output || '';
+  if (res.engine) $('#sbEngine').textContent = 'Son derleme: ' + res.engine + ` · ${(res.duration_ms / 1000).toFixed(1)} sn`;
+
+  app.issuesByFile.clear();
+  for (const e of res.entries) {
+    if (!e.file) continue;
+    const arr = app.issuesByFile.get(e.file) || [];
+    arr.push(e); app.issuesByFile.set(e.file, arr);
+  }
+  const errs = res.entries.filter((e) => e.level === 'error').length;
+  const warns = res.entries.filter((e) => e.level === 'warning').length;
+  if (res.status === 'cancelled') setStatusChip('warn', 'Durduruldu');
+  else if (res.status === 'failure') setStatusChip('err', `✕ Derlenemedi${errs ? ` · ${errs} hata` : ''}`);
+  else if (errs) setStatusChip('err', `⚠ ${errs} hata${warns ? ` · ${warns} uyarı` : ''}`);
+  else if (warns) setStatusChip('warn', `✓ Derlendi · ${warns} uyarı`);
+  else setStatusChip('ok', '✓ Derlendi');
+
+  renderIssues();
+  renderTree();
+  if (app.current) applyMarkers();
+
+  if (res.pdf && (res.pdf_fresh || !app.pdf.doc)) {
+    await loadPdf(res.pdf);
+  }
+  if (res.status === 'failure' && res.status !== 'cancelled') showLogs('issues');
+  if (app.pendingCompile) { app.pendingCompile = false; compile(); }
+}
+
+const ERROR_HINTS = [
+  [/Undefined control sequence/i, 'Tanımsız komut. Komut adında yazım hatası olabilir ya da komutu tanımlayan paket <code>\\usepackage{…}</code> ile yüklenmemiş.'],
+  [/Missing \$ inserted/i, 'Matematik kipi dışında matematik ifadesi kullanılmış (ör. <code>_</code>, <code>^</code>, <code>\\alpha</code>). İfadeyi <code>$…$</code> içine alın; metinde alt çizgi için <code>\\_</code> yazın.'],
+  [/File `?([^']+)'? not found/i, 'Dosya bulunamadı. Bir paket eksikse aşağıdaki düğmeyle kurabilirsiniz; proje dosyasıysa adını ve klasörünü kontrol edin.'],
+  [/Environment (\S+) undefined/i, 'Bu ortam tanımlı değil. Ortamı sağlayan paketi yüklediğinizden emin olun.'],
+  [/Missing \} inserted|Extra \}|Too many \}'s|Missing \{ inserted|Runaway argument|File ended while scanning/i, 'Süslü parantezler dengesiz. Açılan her <code>{</code> için bir <code>}</code> olmalı.'],
+  [/Misplaced alignment tab character &/i, '<code>&amp;</code> yalnızca tablo ve hizalama ortamlarında kullanılabilir. Metinde <code>\\&amp;</code> yazın.'],
+  [/\\begin\{([^}]+)\} on input line \d+ ended by \\end\{([^}]+)\}/i, '<code>\\begin</code> ve <code>\\end</code> eşleşmiyor; ortamlar doğru sırayla kapatılmalı.'],
+  [/Missing \\begin\{document\}/i, '<code>\\begin{document}</code> eksik ya da önsözde (preamble) metin var.'],
+  [/Citation .* undefined/i, 'Kaynak bulunamadı. Anahtarın .bib dosyasında olduğundan ve <code>\\bibliography{…}</code> komutunun doğru olduğundan emin olun.'],
+  [/Reference .* undefined/i, 'Bu etikete (<code>\\label</code>) sahip bir öğe yok. Etiket adını kontrol edin.'],
+  [/There were undefined references/i, 'Bazı atıflar çözülemedi. Etiket/kaynak adlarını kontrol edin.'],
+  [/Fontta karakter yok|Missing character/i, 'Kullanılan yazı tipinde bu karakter yok. XeLaTeX/Tectonic ile <code>\\usepackage{fontspec}</code> kullanın ya da pdfLaTeX\'te <code>\\usepackage[T1]{fontenc}</code> ekleyin.'],
+  [/Overfull \\hbox/i, 'Satır kenar boşluğuna taşıyor. Genellikle bölünemeyen uzun bir kelime veya URL\'den kaynaklanır; görünümü bozmuyorsa yok sayılabilir.'],
+  [/Underfull \\hbox/i, 'Satır yeterince dolu değil (genellikle zararsızdır).'],
+  [/Label .* multiply defined/i, 'Aynı etiket birden fazla kez tanımlanmış.'],
+  [/Unicode character .* not set up for use with LaTeX/i, 'Bu Unicode karakter pdfLaTeX\'te tanımlı değil. Derleyiciyi XeLaTeX/Tectonic yapın veya karakteri LaTeX komutuyla yazın.'],
+  [/Paragraph ended before/i, 'Bir komutun argümanı içinde boş satır var ya da parantez kapanmamış.'],
+  [/Double subscript|Double superscript/i, 'Ardışık alt/üst simge kullanımı: <code>x_{a_b}</code> gibi gruplayın.'],
+  [/Illegal unit of measure/i, 'Uzunluk biriminde hata (ör. <code>cm</code>, <code>pt</code>, <code>\\linewidth</code>).'],
+  [/Option clash for package/i, 'Bir paket farklı seçeneklerle iki kez yüklenmiş.'],
+  [/Package keyval Error|Missing \\endcsname/i, 'Türkçe <code>babel</code> kullanıyorsanız <code>=</code> karakteri kısaltma olarak etkin olabilir ve biblatex/TikZ gibi paketleri bozar. <code>\\usepackage[turkish,shorthands=:!]{babel}</code> yazın.'],
+  [/run Biber|Biber|\.bcf/i, 'Belge biblatex\'i Biber ile kullanıyor. Tectonic Biber çalıştıramaz: <code>\\usepackage[backend=bibtex]{biblatex}</code> yazın ya da MiKTeX/TeX Live kurup derleyiciyi pdfLaTeX yapın.'],
+];
+
+function hintFor(msg) {
+  for (const [re, hint] of ERROR_HINTS) if (re.test(msg)) return hint;
+  return null;
+}
+
+function renderIssues() {
+  const host = $('#tab-issues');
+  host.innerHTML = '';
+  const res = app.lastResult;
+  $('#tab-rawlog').textContent = res ? (res.log || '(Günlük dosyası yok)') : '';
+  $('#tab-output').textContent = app.outputLog;
+  if (!res) return;
+  const showBad = $('#showBadBoxes').checked;
+  const errs = res.entries.filter((e) => e.level === 'error');
+  const warns = res.entries.filter((e) => e.level === 'warning');
+  const boxes = res.entries.filter((e) => e.level === 'typesetting');
+  host.appendChild(h('div', { class: 'issues-summary' },
+    h('span', { class: 'status-chip ' + (errs.length ? 'err' : 'ok') }, `${errs.length} hata`),
+    h('span', { class: 'status-chip ' + (warns.length ? 'warn' : '') }, `${warns.length} uyarı`),
+    h('span', { class: 'status-chip' }, `${boxes.length} kutu uyarısı`),
+    h('span', { class: 'muted', style: 'font-size:12px' }, `${res.engine || ''} · ${(res.duration_ms / 1000).toFixed(1)} sn`),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn small', onclick: () => compile(true), title: 'Ara dosyaları silip baştan derler' }, 'Temizleyip yeniden derle')));
+  for (const n of res.notes || []) host.appendChild(h('div', { class: 'notes' }, 'ℹ ' + n));
+  const list = [...errs, ...warns, ...(showBad ? boxes : [])];
+  if (!list.length) {
+    host.appendChild(h('div', { class: 'ok-box' }, res.status === 'success' ? '🎉 Hata veya uyarı yok.' : 'Gösterilecek sorun yok.'));
+    return;
+  }
+  for (const e of list) host.appendChild(issueCard(e));
+}
+
+function issueCard(e) {
+  const kindLabel = { error: 'Hata', warning: 'Uyarı', typesetting: 'Kutu' }[e.level] || e.level;
+  const loc = e.file ? `${e.file}${e.line ? ':' + e.line : ''}` : (e.source ? `${e.source}${e.line ? ':' + e.line : ''}` : '');
+  const body = h('div', { class: 'issue-body hidden' });
+  const hint = hintFor(e.message);
+  if (hint) body.appendChild(h('div', { class: 'issue-hint', html: '💡 ' + hint }));
+  if (e.missing && /\.(sty|cls)$/i.test(e.missing)) {
+    const pkg = e.missing.replace(/\.(sty|cls)$/i, '');
+    body.appendChild(h('div', { style: 'margin:6px 0' }, h('button', { class: 'btn small primary', onclick: (ev) => { ev.stopPropagation(); openPackages(pkg, true); } }, `📦 "${pkg}" paketini kur`)));
+  }
+  if (e.context) body.appendChild(h('pre', {}, e.context));
+  const card = h('div', { class: 'issue ' + e.level },
+    h('div', {
+      class: 'issue-head', onclick: () => {
+        if (e.file && e.line) gotoLine(e.file, e.line);
+        else if (e.file) openFile(e.file);
+        body.classList.toggle('hidden');
+      },
+    },
+    h('span', { class: 'issue-kind' }, kindLabel),
+    h('span', { class: 'issue-msg' }, e.message),
+    loc ? h('span', { class: 'issue-loc' + (e.file ? ' link' : '') }, loc) : null),
+    body);
+  if (e.level === 'error' && (hint || e.missing)) body.classList.remove('hidden');
+  return card;
+}
+
+function showLogs(tab) {
+  $('#logsPanel').classList.remove('hidden');
+  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+  $$('.tab-page').forEach((p) => p.classList.toggle('hidden', p.id !== 'tab-' + tab));
+  if (tab === 'output') $('#tab-output').textContent = app.outputLog;
+}
+
+// ====================================================================== PDF görüntüleyici
+
+app.pdf = { doc: null, path: null, scale: 1, pages: [], gen: 0, observer: null, zoom: localStorage.getItem('pdfZoom') || 'page-width' };
+
+function setupPdf() {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
+  const container = $('#pdfContainer');
+  $('#zoomSelect').value = app.pdf.zoom;
+  $('#zoomSelect').onchange = (e) => setZoom(e.target.value);
+  $('#btnZoomIn').onclick = () => stepZoom(1.15);
+  $('#btnZoomOut').onclick = () => stepZoom(1 / 1.15);
+  container.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    stepZoom(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+  }, { passive: false });
+  container.addEventListener('scroll', debounce(updatePageIndicator, 60));
+  $('#pageInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { const n = parseInt(e.target.value, 10); if (n) scrollToPage(n); e.target.blur(); }
+  });
+  new ResizeObserver(debounce(() => {
+    if (app.pdf.doc && (app.pdf.zoom === 'page-width' || app.pdf.zoom === 'page-fit')) relayout();
+  }, 150)).observe(container);
+  $('#statusChip').onclick = () => {
+    if ($('#logsPanel').classList.contains('hidden')) showLogs('issues'); else $('#logsPanel').classList.add('hidden');
+  };
+  $('#btnCloseLogs').onclick = () => $('#logsPanel').classList.add('hidden');
+  $$('.tab').forEach((t) => (t.onclick = () => showLogs(t.dataset.tab)));
+  $('#showBadBoxes').onchange = renderIssues;
+  $('#btnSyncToPdf').onclick = syncToPdf;
+  $('#btnDownloadPdf').onclick = exportPdf;
+  $('#btnOpenPdfExternal').onclick = () => { if (app.pdf.path) invoke('open_path', { path: app.pdf.path }); else toast('Önce derleyin.'); };
+}
+
+function resetPdf() {
+  app.pdf.gen++;
+  if (app.pdf.doc) { try { app.pdf.doc.destroy(); } catch (_) { /* */ } }
+  app.pdf.doc = null; app.pdf.path = null; app.pdf.pages = [];
+  $('#pdfViewer').innerHTML = '';
+  $('#pdfEmpty').classList.remove('hidden');
+  $('#pageCount').textContent = '0'; $('#pageInput').value = '0';
+}
+
+function computeScale(baseViewport) {
+  const z = app.pdf.zoom;
+  const container = $('#pdfContainer');
+  const availW = container.clientWidth - 24 - 12;
+  if (z === 'page-width') return Math.max(0.2, availW / baseViewport.width);
+  if (z === 'page-fit') return Math.max(0.2, Math.min(availW / baseViewport.width, (container.clientHeight - 28) / baseViewport.height));
+  return parseFloat(z) || 1;
+}
+
+function currentPosition() {
+  const c = $('#pdfContainer');
+  const pages = app.pdf.pages;
+  if (!pages.length) return null;
+  const top = c.scrollTop;
+  for (let i = 0; i < pages.length; i++) {
+    const el = pages[i].el;
+    if (el.offsetTop + el.offsetHeight > top) {
+      return { page: i, ratio: Math.max(0, (top - el.offsetTop) / el.offsetHeight), left: c.scrollWidth > c.clientWidth ? c.scrollLeft / c.scrollWidth : 0 };
+    }
+  }
+  return { page: pages.length - 1, ratio: 0, left: 0 };
+}
+
+function restorePosition(pos) {
+  const c = $('#pdfContainer');
+  if (!pos || !app.pdf.pages.length) { c.scrollTop = 0; return; }
+  const p = app.pdf.pages[Math.min(pos.page, app.pdf.pages.length - 1)];
+  c.scrollTop = p.el.offsetTop + pos.ratio * p.el.offsetHeight;
+  c.scrollLeft = pos.left * c.scrollWidth;
+}
+
+async function loadPdf(path) {
+  let buf;
+  try { buf = await invoke('read_pdf', { path }); } catch (e) { toast('PDF açılamadı: ' + e, 'error'); return; }
+  const gen = ++app.pdf.gen;
+  let doc;
+  try {
+    doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+  } catch (e) { toast('PDF okunamadı: ' + e, 'error'); return; }
+  if (gen !== app.pdf.gen) { doc.destroy(); return; }
+  const pos = currentPosition();
+  const old = app.pdf.doc;
+  app.pdf.doc = doc;
+  app.pdf.path = path;
+  await layoutPages(pos, gen);
+  if (old) { try { old.destroy(); } catch (_) { /* */ } }
+}
+
+async function layoutPages(pos, gen = app.pdf.gen) {
+  const doc = app.pdf.doc;
+  if (!doc) return;
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    if (gen !== app.pdf.gen) return;
+    pages.push({ page, base: page.getViewport({ scale: 1 }) });
+  }
+  const scale = computeScale(pages[0].base);
+  app.pdf.scale = scale;
+  const viewer = h('div', { id: 'pdfViewer' });
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const vp = p.page.getViewport({ scale });
+    p.viewport = vp;
+    p.index = i;
+    p.rendered = false;
+    p.el = h('div', { class: 'pdf-page', 'data-index': i, style: `width:${Math.floor(vp.width)}px;height:${Math.floor(vp.height)}px` });
+    p.el.addEventListener('dblclick', (e) => syncFromPdf(e, p));
+    viewer.appendChild(p.el);
+  }
+  // Görünür sayfaları önceden çiz (titreşimi önlemek için)
+  const startIdx = pos ? Math.min(pos.page, pages.length - 1) : 0;
+  const pre = [startIdx, startIdx + 1].filter((i) => i < pages.length);
+  await Promise.all(pre.map((i) => renderPage(pages[i], gen)));
+  if (gen !== app.pdf.gen) return;
+  app.pdf.pages = pages;
+  $('#pdfViewer').replaceWith(viewer);
+  $('#pdfEmpty').classList.add('hidden');
+  $('#pageCount').textContent = String(pages.length);
+  restorePosition(pos);
+  updatePageIndicator();
+  if (app.pdf.observer) app.pdf.observer.disconnect();
+  app.pdf.observer = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (en.isIntersecting) {
+        const p = app.pdf.pages[+en.target.dataset.index];
+        if (p && !p.rendered) renderPage(p, app.pdf.gen);
+      }
+    }
+  }, { root: $('#pdfContainer'), rootMargin: '800px 0px' });
+  for (const p of pages) app.pdf.observer.observe(p.el);
+}
+
+async function renderPage(p, gen) {
+  if (p.rendered || p.rendering) return;
+  p.rendering = true;
+  try {
+    const vp = p.viewport;
+    const dpr = window.devicePixelRatio || 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width * dpr);
+    canvas.height = Math.floor(vp.height * dpr);
+    canvas.style.width = Math.floor(vp.width) + 'px';
+    canvas.style.height = Math.floor(vp.height) + 'px';
+    const ctx = canvas.getContext('2d');
+    await p.page.render({ canvasContext: ctx, viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+    if (gen !== app.pdf.gen) return;
+    for (const ch of [...p.el.children]) if (!ch.classList.contains('sync-highlight')) ch.remove();
+    p.el.prepend(canvas);
+    p.rendered = true;
+    // Metin katmanı (seçim / kopyalama için)
+    try {
+      const textDiv = h('div', { class: 'textLayer' });
+      textDiv.style.setProperty('--scale-factor', vp.scale);
+      p.el.appendChild(textDiv);
+      const tc = await p.page.getTextContent();
+      await pdfjsLib.renderTextLayer({ textContentSource: tc, container: textDiv, viewport: vp, textDivs: [] }).promise;
+      textDiv.appendChild(h('div', { class: 'endOfContent' }));
+    } catch (_) { /* metin katmanı isteğe bağlı */ }
+    // Bağlantı katmanı (içindekiler, atıflar, URL'ler)
+    try {
+      const annots = await p.page.getAnnotations();
+      const links = annots.filter((a) => a.subtype === 'Link');
+      if (links.length) {
+        const layer = h('div', { class: 'linkLayer' });
+        for (const a of links) {
+          const r = vp.convertToViewportRectangle(a.rect);
+          const x = Math.min(r[0], r[2]); const y = Math.min(r[1], r[3]);
+          const el = h('a', { style: `left:${x}px;top:${y}px;width:${Math.abs(r[2] - r[0])}px;height:${Math.abs(r[3] - r[1])}px`, title: a.url || a.unsafeUrl || '' });
+          el.addEventListener('click', (ev) => { ev.preventDefault(); followLink(a); });
+          layer.appendChild(el);
+        }
+        p.el.appendChild(layer);
+      }
+    } catch (_) { /* */ }
+  } catch (e) {
+    if (e && e.name !== 'RenderingCancelledException') console.warn('render', e);
+  } finally {
+    p.rendering = false;
+  }
+}
+
+async function followLink(a) {
+  const url = a.url || a.unsafeUrl;
+  if (url) { if (/^https?:/i.test(url)) invoke('open_url', { url }); return; }
+  const doc = app.pdf.doc;
+  let dest = a.dest;
+  if (!dest) return;
+  try {
+    if (typeof dest === 'string') dest = await doc.getDestination(dest);
+    if (!Array.isArray(dest)) return;
+    const idx = typeof dest[0] === 'object' ? await doc.getPageIndex(dest[0]) : dest[0];
+    const p = app.pdf.pages[idx];
+    if (!p) return;
+    let y = 0;
+    if (dest[1] && dest[1].name === 'XYZ' && dest[3] != null) y = p.viewport.convertToViewportPoint(0, dest[3])[1];
+    else if (dest[1] && dest[1].name === 'FitH' && dest[2] != null) y = p.viewport.convertToViewportPoint(0, dest[2])[1];
+    $('#pdfContainer').scrollTop = p.el.offsetTop + y - 10;
+  } catch (_) { /* */ }
+}
+
+function updatePageIndicator() {
+  const pos = currentPosition();
+  if (!pos) return;
+  const c = $('#pdfContainer');
+  // Görünümün ortasındaki sayfa
+  const mid = c.scrollTop + c.clientHeight * 0.35;
+  let idx = pos.page;
+  for (let i = 0; i < app.pdf.pages.length; i++) {
+    const el = app.pdf.pages[i].el;
+    if (el.offsetTop <= mid && el.offsetTop + el.offsetHeight >= mid) { idx = i; break; }
+  }
+  if (document.activeElement !== $('#pageInput')) $('#pageInput').value = String(idx + 1);
+}
+
+function scrollToPage(n) {
+  const p = app.pdf.pages[Math.max(0, Math.min(app.pdf.pages.length - 1, n - 1))];
+  if (p) $('#pdfContainer').scrollTop = p.el.offsetTop - 10;
+}
+
+async function relayout() {
+  if (!app.pdf.doc) return;
+  const pos = currentPosition();
+  const gen = ++app.pdf.gen;
+  await layoutPages(pos, gen);
+}
+
+function setZoom(z) {
+  app.pdf.zoom = z;
+  localStorage.setItem('pdfZoom', z);
+  const sel = $('#zoomSelect');
+  if (![...sel.options].some((o) => o.value === z)) {
+    let opt = sel.querySelector('option[data-custom]');
+    if (!opt) { opt = h('option', { 'data-custom': '1' }); sel.appendChild(opt); }
+    opt.value = z; opt.textContent = '%' + Math.round(parseFloat(z) * 100);
+  }
+  sel.value = z;
+  relayout();
+}
+
+function stepZoom(f) {
+  const s = Math.max(0.25, Math.min(5, app.pdf.scale * f));
+  setZoom(String(Math.round(s * 100) / 100));
+}
+
+// ---------------------------------------------------------------- SyncTeX
+
+async function syncFromPdf(e, p) {
+  if (!app.project) return;
+  const rect = p.el.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / app.pdf.scale;
+  const y = (e.clientY - rect.top) / app.pdf.scale;
+  const r = await invoke('synctex_inverse', { root: app.project.root, main: app.project.settings.main_file, page: p.index + 1, x, y });
+  if (r && r.file) {
+    const node = findNode(r.file);
+    if (node) gotoLine(r.file, r.line);
+    else toast(`Kaynak: ${r.file}:${r.line} (proje dışında)`);
+  } else {
+    toast('Bu konum için kaynak bulunamadı. Belgeyi yeniden derleyin.');
+  }
+}
+
+async function syncToPdf() {
+  if (!app.project || !app.current || !app.pdf.doc) { toast('Önce belgeyi derleyin.'); return; }
+  const line = app.cm.getCursor().line + 1;
+  const r = await invoke('synctex_forward', { root: app.project.root, main: app.project.settings.main_file, file: app.current, line });
+  if (!r) { toast('Bu satırın PDF\'teki yeri bulunamadı.'); return; }
+  const p = app.pdf.pages[r.page - 1];
+  if (!p) return;
+  $('#logsPanel').classList.add('hidden');
+  const s = app.pdf.scale;
+  const c = $('#pdfContainer');
+  c.scrollTop = p.el.offsetTop + r.y * s - c.clientHeight / 3;
+  const hl = h('div', { class: 'sync-highlight', style: `left:${r.x * s - 2}px;top:${r.y * s - 2}px;width:${r.w * s + 4}px;height:${Math.max(r.h * s, 12) + 4}px` });
+  p.el.appendChild(hl);
+  setTimeout(() => hl.remove(), 2300);
+}
+
+// ====================================================================== Menüler, dışa aktarma
+
+function hideMenus() {
+  $$('.menu').forEach((m) => m.classList.add('hidden'));
+}
+
+function setupMenus() {
+  const toggle = (btn, menu) => {
+    $(btn).addEventListener('click', (e) => {
+      e.stopPropagation();
+      const m = $(menu);
+      const wasHidden = m.classList.contains('hidden');
+      hideMenus();
+      if (wasHidden) m.classList.remove('hidden');
+    });
+  };
+  toggle('#btnCompileMenu', '#compileMenu');
+  toggle('#btnMore', '#moreMenu');
+  document.addEventListener('click', (e) => { if (!e.target.closest('.menu')) hideMenus(); });
+  document.addEventListener('contextmenu', (e) => { if (!e.target.closest('#fileTree') && !e.target.closest('.CodeMirror') && !e.target.closest('input,textarea,.textLayer,pre')) e.preventDefault(); });
+  $('#btnCompile').onclick = () => compile();
+  $('#btnCleanCompile').onclick = () => { hideMenus(); compile(true); };
+  $('#btnStopCompile').onclick = () => { hideMenus(); invoke('cancel_compile'); };
+  $('#optAutoCompile').onchange = (e) => updateSettings({ auto_compile: e.target.checked });
+  $('#optShellEscape').onchange = async (e) => {
+    app.project.settings.shell_escape = e.target.checked;
+    await saveProjectSettings();
+  };
+  $('#btnHome').onclick = goHome;
+  $('#btnPackages').onclick = () => openPackages();
+  $('#btnSettings').onclick = () => { hideMenus(); settingsDialog(); };
+  $('#btnShortcuts').onclick = () => { hideMenus(); shortcutsDialog(); };
+  $('#btnExportPdf').onclick = () => { hideMenus(); exportPdf(); };
+  $('#btnExportZip').onclick = async () => {
+    hideMenus();
+    const dest = await invoke('pick_save', { title: 'Projeyi zip olarak kaydet', defaultName: app.project.name + '.zip', filterName: 'Zip arşivi', extension: 'zip' });
+    if (!dest) return;
+    await saveAll();
+    try { await call('export_zip', { root: app.project.root, dest }, 'Dışa aktarılamadı'); toast('Zip oluşturuldu.', 'ok'); } catch (_) { /* */ }
+  };
+  $('#btnRevealProject').onclick = () => { hideMenus(); invoke('open_path', { path: app.project.root }); };
+}
+
+async function exportPdf() {
+  if (!app.pdf.path) { toast('Önce belgeyi derleyin.'); return; }
+  const stem = baseName(app.project.settings.main_file).replace(/\.tex$/i, '');
+  const dest = await invoke('pick_save', { title: 'PDF\'i kaydet', defaultName: stem + '.pdf', filterName: 'PDF', extension: 'pdf' });
+  if (!dest) return;
+  try { await call('copy_file', { src: app.pdf.path, dest }, 'Kaydedilemedi'); toast('PDF kaydedildi.', 'ok'); } catch (_) { /* */ }
+}
+
+function shortcutsDialog() {
+  const rows = [
+    ['Ctrl + S', 'Kaydet ve derle'], ['Ctrl + Enter', 'Derle'], ['Ctrl + .', 'İmlecin yerini PDF\'te göster'],
+    ['PDF\'te çift tıklama', 'İlgili kaynak satırına git'], ['Ctrl + Space', 'Otomatik tamamlama'], ['Ctrl + B / Ctrl + I', 'Kalın / İtalik'],
+    ['Ctrl + /', 'Yorum satırı yap / kaldır'], ['Ctrl + F', 'Bul'], ['Ctrl + H', 'Bul ve değiştir'], ['Ctrl + G', 'Satıra git'],
+    ['Ctrl + D', 'Satırı çoğalt'], ['Ctrl + Z / Ctrl + Y', 'Geri al / Yinele'], ['Ctrl + fare tekerleği (PDF)', 'Yakınlaştır / uzaklaştır'],
+  ];
+  openModal({
+    title: 'Klavye kısayolları',
+    body: `<table class="shortcut-table">${rows.map(([k, v]) => `<tr><td>${k.split(' ').map((x) => (x === '+' || x === '/' ? x : x.length > 12 ? esc(x) : `<kbd>${esc(x)}</kbd>`)).join(' ')}</td><td>${esc(v)}</td></tr>`).join('')}</table>`,
+    buttons: [{ label: 'Kapat', primary: true }],
+  });
+}
+
+// ====================================================================== Paketler
+
+async function openPackages(prefill = '', autoInstall = false) {
+  hideMenus();
+  const e = app.engine || {};
+  let modeText;
+  if (e.system && e.system.dist === 'MiKTeX') modeText = '<b>MiKTeX</b> algılandı: paketler MiKTeX paket yöneticisiyle kurulur. Ayrıca derleme sırasında eksik paketler otomatik kurulur.';
+  else if (e.system && e.system.dist === 'TeX Live') modeText = '<b>TeX Live</b> algılandı: paketler <code>tlmgr</code> ile kurulur (yönetici izni gerekebilir; olmazsa CTAN\'dan yerel kurulum yapılır).';
+  else if (e.tectonic) modeText = '<b>Tectonic</b> kullanılıyor: <code>\\usepackage{…}</code> ile yazdığınız paketler ilk derlemede <b>otomatik indirilir</b>. Buradan önceden indirebilir ya da CTAN\'dan doğrudan kurabilirsiniz.';
+  else modeText = 'Henüz bir derleme motoru kurulu değil. Paketleri CTAN\'dan yerel olarak kurabilirsiniz.';
+
+  const nameInput = h('input', { class: 'input', placeholder: 'Paket adı (ör. siunitx, tikz, biblatex)', value: prefill });
+  const results = h('div', { class: 'pkg-results hidden' });
+  const logBox = h('div', { class: 'pkg-log hidden' });
+  const localList = h('div', {});
+  const searchBtn = h('button', { class: 'btn' }, 'CTAN\'da ara');
+  const installBtn = h('button', { class: 'btn primary' }, 'Kur');
+
+  const appendLog = (t) => { logBox.classList.remove('hidden'); logBox.textContent += t + '\n'; logBox.scrollTop = logBox.scrollHeight; };
+  let busy = false;
+  const install = async (name, method = 'auto') => {
+    if (busy) return;
+    name = (name || '').trim();
+    if (!name) { nameInput.focus(); return; }
+    busy = true;
+    $$('button', body).forEach((b) => (b.disabled = true));
+    logBox.textContent = '';
+    appendLog(`▶ "${name}" kuruluyor…`);
+    try {
+      const msg = await invoke('install_package', { name, method });
+      appendLog('✓ ' + msg);
+      toast(msg, 'ok', 5000);
+      renderLocal();
+    } catch (err) {
+      appendLog('✕ ' + err);
+      toast('Kurulamadı: ' + err, 'error', 6000);
+    } finally {
+      busy = false;
+      $$('button', body).forEach((b) => (b.disabled = false));
+    }
+  };
+  const search = async () => {
+    const q = nameInput.value.trim();
+    if (!q) return;
+    results.classList.remove('hidden');
+    results.innerHTML = '<div class="pkg-row muted">Aranıyor…</div>';
+    try {
+      const list = await invoke('ctan_search', { query: q });
+      results.innerHTML = '';
+      if (!list.length) { results.innerHTML = '<div class="pkg-row muted">Sonuç yok.</div>'; return; }
+      for (const p of list) {
+        results.appendChild(h('div', { class: 'pkg-row' },
+          h('span', { class: 'pkg-name' }, p.key),
+          h('span', { class: 'pkg-cap', title: p.caption }, p.caption),
+          h('button', { class: 'btn small', title: 'CTAN sayfası', onclick: () => invoke('open_url', { url: `https://ctan.org/pkg/${encodeURIComponent(p.key)}` }) }, 'ℹ'),
+          h('button', { class: 'btn small primary', onclick: () => install(p.key) }, 'Kur')));
+      }
+    } catch (err) { results.innerHTML = `<div class="pkg-row muted">${esc(err)}</div>`; }
+  };
+  searchBtn.onclick = search;
+  installBtn.onclick = () => install(nameInput.value);
+  nameInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') search(); });
+
+  const renderLocal = async () => {
+    const pkgs = await invoke('local_packages');
+    localList.innerHTML = '';
+    if (!pkgs.length) { localList.appendChild(h('div', { class: 'muted', style: 'font-size:13px' }, 'Yerel olarak kurulmuş paket yok.')); return; }
+    const box = h('div', { class: 'pkg-results' });
+    for (const p of pkgs) {
+      box.appendChild(h('div', { class: 'pkg-row' },
+        h('span', { class: 'pkg-name' }, p.name === '_kendi-dosyalarim' ? 'Kendi dosyalarım' : p.name),
+        h('span', { class: 'pkg-cap', title: p.files.join(', ') }, p.files.join(', ')),
+        h('button', {
+          class: 'btn small', onclick: async () => {
+            if (!(await confirmDialog('Paket kaldırılsın mı?', `<b>${esc(p.name)}</b> yerel paket klasörü silinecek.`, 'Kaldır', true))) return;
+            try { await call('remove_local_package', { name: p.name }); renderLocal(); } catch (_) { /* */ }
+          },
+        }, 'Kaldır')));
+    }
+    localList.appendChild(box);
+  };
+
+  const body = h('div', {},
+    h('div', { class: 'callout', html: modeText }),
+    h('div', { class: 'section-title' }, 'Paket kur / ara'),
+    h('div', { class: 'inline' }, nameInput, searchBtn, installBtn),
+    h('div', { class: 'desc muted', style: 'font-size:12px;margin-top:4px', html: 'Paket adını yazıp <b>Kur</b>\'a basın ya da CTAN\'da arayın. Sonuçlardaki <b>Kur</b> düğmesi aynı işi yapar.' }),
+    results,
+    logBox,
+    h('div', { class: 'section-title' }, 'Yerel paketler (tüm projelerde kullanılabilir)'),
+    localList,
+    h('div', { class: 'inline', style: 'margin-top:8px' },
+      h('button', {
+        class: 'btn small', onclick: async () => {
+          const paths = await invoke('pick_files', { title: '.sty / .cls / .bst dosyalarını seçin', filterName: 'LaTeX dosyaları', extensions: ['sty', 'cls', 'bst', 'clo', 'def', 'cfg', 'tex', 'bbx', 'cbx'], multiple: true });
+          if (!paths.length) return;
+          try { const n = await call('add_local_package_files', { paths }); toast(`${n} dosya eklendi.`, 'ok'); renderLocal(); } catch (_) { /* */ }
+        },
+      }, 'Kendi .sty/.cls dosyalarımı ekle…'),
+      h('button', {
+        class: 'btn small', onclick: async () => {
+          const name = nameInput.value.trim();
+          if (!name) { toast('Önce paket adını yazın.'); nameInput.focus(); return; }
+          install(name, 'local');
+        },
+      }, 'CTAN\'dan doğrudan (yerel) kur'),
+      h('button', { class: 'btn small', onclick: async () => invoke('open_path', { path: await invoke('packages_folder') }) }, 'Klasörü aç')),
+  );
+  const un = await listen('package-output', (ev) => appendLog(ev.payload));
+  openModal({ title: '📦 LaTeX Paketleri', body, wide: true, buttons: [{ label: 'Kapat', primary: true }], onClose: () => { un(); if (app.project) compile(); } });
+  renderLocal();
+  if (prefill && autoInstall) install(prefill);
+}
+
+// ====================================================================== Ayarlar
+
+async function settingsDialog() {
+  const s = app.settings;
+  const theme = h('select', {}, h('option', { value: 'light', selected: s.theme !== 'dark' }, 'Açık'), h('option', { value: 'dark', selected: s.theme === 'dark' }, 'Koyu'));
+  const font = h('input', { class: 'input', type: 'number', min: 10, max: 30, value: s.font_size });
+  const wrap = h('input', { type: 'checkbox', checked: s.line_wrap });
+  const auto = h('input', { type: 'checkbox', checked: s.auto_compile });
+  const comp = h('select', {}, [['auto', 'Otomatik (önerilen)'], ['pdflatex', 'pdfLaTeX'], ['xelatex', 'XeLaTeX'], ['lualatex', 'LuaLaTeX'], ['tectonic', 'Tectonic']]
+    .map(([v, l]) => h('option', { value: v, selected: s.default_compiler === v }, l)));
+  const pdir = h('input', { class: 'input', value: s.projects_dir });
+  const texbin = h('input', { class: 'input', value: s.tex_bin_dir, placeholder: 'Boş bırakılırsa otomatik bulunur' });
+  const tecpath = h('input', { class: 'input', value: s.tectonic_path, placeholder: 'Boş bırakılırsa uygulamanın kurduğu kullanılır' });
+  const engineBox = h('div', { class: 'callout' }, 'Motor bilgisi alınıyor…');
+  const cacheInfo = h('span', { class: 'muted' }, '');
+
+  const browse = (input, title) => h('button', { class: 'btn', onclick: async () => { const p = await invoke('pick_folder', { title }); if (p) input.value = p; } }, 'Seç…');
+  const body = h('div', {},
+    h('div', { class: 'section-title', style: 'margin-top:0' }, 'Görünüm'),
+    h('div', { class: 'form-row' }, h('label', {}, 'Tema'), theme),
+    h('div', { class: 'form-row' }, h('label', {}, 'Editör yazı boyutu'), font),
+    h('label', { class: 'check', style: 'margin-bottom:8px' }, wrap, 'Uzun satırları kaydır'),
+    h('label', { class: 'check', style: 'margin-bottom:8px;display:flex' }, auto, 'Kaydedince otomatik derle'),
+    h('div', { class: 'section-title' }, 'Derleme'),
+    h('div', { class: 'form-row' }, h('label', {}, 'Yeni projeler için varsayılan derleyici'), comp,
+      h('span', { class: 'desc' }, 'Otomatik: sistemde MiKTeX/TeX Live varsa pdfLaTeX (fontspec kullanan belgelerde XeLaTeX), yoksa Tectonic. Belgenin başına "% !TEX program = xelatex" yazarak da seçebilirsiniz.')),
+    engineBox,
+    h('div', { class: 'form-row', style: 'margin-top:12px' }, h('label', {}, 'TeX (MiKTeX / TeX Live) bin klasörü'), h('div', { class: 'inline' }, texbin, browse(texbin, 'pdflatex.exe\'nin bulunduğu klasör'))),
+    h('div', { class: 'form-row' }, h('label', {}, 'Tectonic yolu (tectonic.exe)'), tecpath),
+    h('div', { class: 'section-title' }, 'Dosyalar'),
+    h('div', { class: 'form-row' }, h('label', {}, 'Proje klasörü'), h('div', { class: 'inline' }, pdir, browse(pdir, 'Projelerin kaydedileceği klasör'))),
+    h('div', { class: 'form-row' }, h('label', {}, 'Tectonic paket önbelleği'), cacheInfo),
+  );
+  openModal({
+    title: 'Ayarlar', body, wide: true,
+    buttons: [{ label: 'Vazgeç' }, {
+      label: 'Kaydet', primary: true, action: async () => {
+        await updateSettings({
+          theme: theme.value, font_size: Math.max(10, Math.min(30, parseInt(font.value, 10) || 15)), line_wrap: wrap.checked, auto_compile: auto.checked,
+          default_compiler: comp.value, projects_dir: pdir.value.trim() || s.projects_dir, tex_bin_dir: texbin.value.trim(), tectonic_path: tecpath.value.trim(),
+        });
+        $('#optAutoCompile').checked = app.settings.auto_compile;
+        await refreshEngine(true);
+        toast('Ayarlar kaydedildi.', 'ok');
+      },
+    }],
+  });
+  await refreshEngine(true);
+  const e = app.engine;
+  engineBox.innerHTML = '';
+  engineBox.className = 'callout ' + (engineReady() ? 'ok' : 'warn');
+  engineBox.append(
+    h('div', { html: `<b>Tectonic:</b> ${e.tectonic ? esc(e.tectonic_version || 'kurulu') + ` <span class="muted">(${esc(e.tectonic)})</span>` : 'kurulu değil'}` }),
+    h('div', { html: `<b>Sistem TeX:</b> ${e.system ? `${esc(e.system.dist)} — ${e.system.engines.map(prettyEngine).join(', ')} <span class="muted">(${esc(e.system.bin_dir)})</span>` : 'bulunamadı (pdfLaTeX için <a href="#" class="mk">MiKTeX</a> kurabilirsiniz)'}` }),
+    h('div', { style: 'margin-top:6px' },
+      h('button', { class: 'btn small', onclick: () => installEngineDialog().then(() => refreshEngine(true)) }, e.tectonic ? 'Tectonic\'i güncelle / yeniden kur' : 'Tectonic\'i kur'),
+      ' ', h('button', { class: 'btn small', onclick: async () => { await refreshEngine(true); toast('Motorlar yeniden tarandı.'); } }, 'Yeniden tara')),
+  );
+  const mk = engineBox.querySelector('.mk');
+  if (mk) mk.onclick = (ev) => { ev.preventDefault(); invoke('open_url', { url: 'https://miktex.org/download' }); };
+  invoke('tectonic_cache_info').then((c) => {
+    cacheInfo.innerHTML = '';
+    cacheInfo.append(`${(c.size / 1048576).toFixed(1)} MB  `, h('button', { class: 'btn small', onclick: () => invoke('open_path', { path: c.path }) }, 'Klasörü aç'));
+  });
+}
+
+// ====================================================================== Bölücüler, kısayollar, sürükle-bırak
+
+function setupSplitters() {
+  const sidebar = $('#sidebar');
+  const editorPane = $('#editorPane');
+  const pdfPane = $('#pdfPane');
+  const sw = localStorage.getItem('sidebarWidth'); if (sw) sidebar.style.width = sw;
+  const er = localStorage.getItem('editorRatio'); if (er) { editorPane.style.flex = `${er} 1 0`; pdfPane.style.flex = `${1 - er} 1 0`; }
+  const drag = (splitter, onMove, onEnd) => {
+    splitter.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      splitter.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      const cover = h('div', { style: 'position:fixed;inset:0;z-index:999;cursor:col-resize' });
+      document.body.appendChild(cover);
+      const mm = (ev) => onMove(ev);
+      const mu = () => {
+        splitter.classList.remove('dragging'); document.body.style.cursor = ''; cover.remove();
+        window.removeEventListener('mousemove', mm); window.removeEventListener('mouseup', mu);
+        onEnd && onEnd(); app.cm.refresh();
+      };
+      window.addEventListener('mousemove', mm); window.addEventListener('mouseup', mu);
+    });
+  };
+  drag($('#split1'), (e) => {
+    const w = Math.max(150, Math.min(500, e.clientX));
+    sidebar.style.width = w + 'px';
+  }, () => localStorage.setItem('sidebarWidth', sidebar.style.width));
+  drag($('#split2'), (e) => {
+    const left = editorPane.getBoundingClientRect().left;
+    const total = editorPane.offsetWidth + pdfPane.offsetWidth;
+    const ratio = Math.max(0.15, Math.min(0.85, (e.clientX - left) / total));
+    editorPane.style.flex = `${ratio} 1 0`; pdfPane.style.flex = `${1 - ratio} 1 0`;
+    app._ratio = ratio;
+  }, () => { if (app._ratio) localStorage.setItem('editorRatio', app._ratio); });
+}
+
+function setupShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (!app.project || $('#editor').classList.contains('hidden')) return;
+    if ($('#modalRoot').children.length) return;
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && !e.altKey && (k === 's' || k === 'enter')) {
+      e.preventDefault(); e.stopPropagation();
+      compile(e.shiftKey);
+    } else if (e.ctrlKey && k === '.') {
+      e.preventDefault(); e.stopPropagation();
+      syncToPdf();
+    } else if (e.key === 'Escape') {
+      hideMenus();
+    }
+  }, true);
+}
+
+function setupDragDrop() {
+  const overlay = $('#dropOverlay');
+  listen('tauri://drag-enter', () => { if (app.project) overlay.classList.remove('hidden'); });
+  listen('tauri://drag-over', () => { if (app.project) overlay.classList.remove('hidden'); });
+  listen('tauri://drag-leave', () => overlay.classList.add('hidden'));
+  listen('tauri://drag-drop', async (e) => {
+    overlay.classList.add('hidden');
+    const paths = (e.payload && (e.payload.paths || e.payload)) || [];
+    if (!Array.isArray(paths) || !paths.length) return;
+    if (!app.project) {
+      const p = paths[0];
+      if (/\.zip$/i.test(p)) importZipFlow(p);
+      else openProject(p);
+      return;
+    }
+    importPaths(paths, app.selectedDir);
+  });
+}
