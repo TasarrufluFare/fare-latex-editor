@@ -45,7 +45,13 @@ MiKTeX veya TeX Live kuruluysa otomatik algılanır; **pdfLaTeX / XeLaTeX / LuaL
 | Ctrl+Space | Otomatik tamamlama |
 | Ctrl+B / Ctrl+I | Kalın / İtalik |
 | Ctrl+/ | Yorum satırı |
-| Ctrl+F / Ctrl+H / Ctrl+G | Bul / Değiştir / Satıra git |
+| Ctrl+F / Ctrl+H | Editörde bul / bul ve değiştir kutusu (Enter: sonraki, F3 / Shift+F3, Alt+C/W/R: harf duyarlı / tam kelime / düzenli ifade, Ctrl+Alt+Enter: tümünü değiştir) |
+| Ctrl+G | Satıra git |
+| Ctrl+F (PDF'e tıkladıktan sonra) | PDF içinde ara (Enter: sonraki, Shift+Enter: önceki) |
+| Ctrl+tekerlek / touchpad sıkıştırma | PDF'te imleç etrafında yakınlaştır; editörde yazı boyutu |
+| Ctrl+Shift+E | Dosya panelini gizle / göster |
+
+Renk teması ve tek tek arayüz renkleri **Ayarlar → Görünüm** bölümünden değiştirilebilir.
 
 ## Klasörler
 

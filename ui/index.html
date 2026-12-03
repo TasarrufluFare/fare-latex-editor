@@ -14,39 +14,26 @@
 
 <!-- ======================= Ana sayfa ======================= -->
 <div id="home" class="screen">
-  <header class="home-header">
-    <div class="brand"><span class="logo">TeX</span><span class="brand-name">Fare LaTeX Editor</span><span class="brand-sub">Yerel · Çevrimdışı</span></div>
-    <div class="spacer"></div>
-    <button class="btn ghost" id="homeSettings" title="Ayarlar">⚙ Ayarlar</button>
+  <header class="home-bar">
+    <span class="spacer"></span>
+    <button class="tb-btn" id="homeSettings">Ayarlar</button>
   </header>
   <main class="home-main">
-    <section class="home-actions">
-      <button class="action-card" id="btnNewProject">
-        <span class="action-icon">＋</span>
-        <span class="action-title">Yeni Proje</span>
-        <span class="action-desc">Hazır bir şablondan başlayın</span>
-      </button>
-      <button class="action-card" id="btnImportZip">
-        <span class="action-icon">⇪</span>
-        <span class="action-title">Zip'ten İçe Aktar</span>
-        <span class="action-desc">Overleaf / dergi şablonu zip dosyası</span>
-      </button>
-      <button class="action-card" id="btnOpenFolder">
-        <span class="action-icon">📂</span>
-        <span class="action-title">Klasör Aç</span>
-        <span class="action-desc">Bilgisayarınızdaki bir LaTeX klasörü</span>
-      </button>
-    </section>
-
-    <section class="engine-card" id="engineCard"></section>
+    <h1 class="home-title">Fare LaTeX Editor</h1>
+    <p class="home-lead">Bir proje açın ya da yeni bir tane başlatın. Zip dosyasını veya klasörü bu pencereye sürükleyip bırakmak da yeterli.</p>
+    <div class="home-actions">
+      <button class="btn primary" id="btnNewProject">Yeni proje</button>
+      <button class="btn" id="btnImportZip">Zip'ten içe aktar</button>
+      <button class="btn" id="btnOpenFolder">Klasör aç</button>
+    </div>
+    <p class="engine-line" id="engineCard"></p>
 
     <section class="recent">
       <div class="recent-head">
-        <h2>Son Projeler</h2>
-        <input type="search" id="recentFilter" placeholder="Projelerde ara…">
+        <h2>Son projeler</h2>
+        <input type="search" id="recentFilter" placeholder="Ara">
       </div>
       <ul id="recentList"></ul>
-      <p class="hint">İpucu: Bir <b>.zip</b> dosyasını ya da proje klasörünü bu pencereye sürükleyip bırakabilirsiniz.</p>
     </section>
   </main>
 </div>
@@ -54,36 +41,38 @@
 <!-- ======================= Editör ======================= -->
 <div id="editor" class="screen hidden">
   <header class="topbar">
-    <button class="btn ghost" id="btnHome" title="Projeler (ana sayfa)">⌂</button>
+    <button class="tb-btn" id="btnHome" title="Projeler listesine dön">Projeler</button>
+    <button class="tb-btn" id="btnToggleSidebar" title="Dosya panelini gizle / göster (Ctrl+Shift+E)">Dosyalar</button>
+    <span class="tb-rule"></span>
     <div class="project-title" id="projectName"></div>
     <div class="spacer"></div>
-    <label class="field">Ana dosya
-      <select id="mainSelect" title="Derlenecek ana .tex dosyası"></select>
-    </label>
-    <label class="field">Derleyici
-      <select id="compilerSelect" title="LaTeX derleyicisi">
-        <option value="auto">Otomatik</option>
-        <option value="pdflatex">pdfLaTeX</option>
-        <option value="xelatex">XeLaTeX</option>
-        <option value="lualatex">LuaLaTeX</option>
-        <option value="tectonic">Tectonic</option>
-      </select>
-    </label>
+    <select id="mainSelect" class="tb-select" title="Derlenecek ana dosya"></select>
+    <select id="compilerSelect" class="tb-select" title="Derleyici">
+      <option value="auto">Otomatik</option>
+      <option value="pdflatex">pdfLaTeX</option>
+      <option value="xelatex">XeLaTeX</option>
+      <option value="lualatex">LuaLaTeX</option>
+      <option value="tectonic">Tectonic</option>
+    </select>
     <div class="split-btn">
-      <button class="btn primary" id="btnCompile" title="Derle (Ctrl+S / Ctrl+Enter)"><span class="ico">▶</span><span class="lbl">Derle</span></button>
+      <button class="btn primary" id="btnCompile" title="Derle (Ctrl+S)"><span class="lbl">Derle</span></button>
       <button class="btn primary caret" id="btnCompileMenu" title="Derleme seçenekleri">▾</button>
-      <div class="menu hidden" id="compileMenu">
-        <label class="menu-item check"><input type="checkbox" id="optAutoCompile"> Otomatik derle (kaydedince)</label>
+      <div class="menu hidden right" id="compileMenu">
+        <label class="menu-item check"><input type="checkbox" id="optAutoCompile"> Kaydedince derle</label>
         <label class="menu-item check"><input type="checkbox" id="optShellEscape"> Shell-escape (minted vb.)</label>
         <div class="menu-sep"></div>
         <button class="menu-item" id="btnCleanCompile">Temizleyip yeniden derle</button>
         <button class="menu-item" id="btnStopCompile">Derlemeyi durdur</button>
       </div>
     </div>
-    <button class="btn" id="btnPackages" title="LaTeX paketlerini yönet">📦 Paketler</button>
+    <button class="tb-btn" id="btnPackages">Paketler</button>
     <div class="split-btn">
-      <button class="btn ghost" id="btnMore" title="Diğer">⋯</button>
+      <button class="tb-btn" id="btnMore">Menü</button>
       <div class="menu hidden right" id="moreMenu">
+        <button class="menu-item" data-insert="figure">Şekil ekle…</button>
+        <button class="menu-item" data-insert="table">Tablo ekle</button>
+        <button class="menu-item" data-insert="equation">Denklem ekle</button>
+        <div class="menu-sep"></div>
         <button class="menu-item" id="btnExportPdf">PDF'i farklı kaydet…</button>
         <button class="menu-item" id="btnExportZip">Projeyi zip olarak dışa aktar…</button>
         <button class="menu-item" id="btnRevealProject">Proje klasörünü aç</button>
@@ -96,44 +85,45 @@
 
   <div class="workspace" id="workspace">
     <aside id="sidebar">
-      <div class="side-toolbar">
-        <span class="side-title">Dosyalar</span>
-        <div class="spacer"></div>
-        <button class="icon-btn" id="btnNewFile" title="Yeni dosya">📄＋</button>
-        <button class="icon-btn" id="btnNewFolder" title="Yeni klasör">📁＋</button>
-        <button class="icon-btn" id="btnUpload" title="Dosya ekle (bilgisayardan)">⇪</button>
-        <button class="icon-btn" id="btnRefresh" title="Yenile">⟳</button>
+      <div class="side-actions">
+        <button id="btnNewFile" title="Yeni dosya">+ Dosya</button>
+        <button id="btnNewFolder" title="Yeni klasör">+ Klasör</button>
+        <button id="btnUpload" title="Bilgisayardan dosya ekle">Ekle</button>
+        <button id="btnRefresh" title="Dosya listesini yenile">Yenile</button>
       </div>
       <div id="fileTree" tabindex="0"></div>
-      <div class="outline-wrap">
-        <div class="side-title outline-title">Ana Hat</div>
+      <div class="outline-wrap" id="outlineWrap">
+        <button class="outline-head" id="outlineToggle">Ana hat</button>
         <div id="outline"></div>
       </div>
     </aside>
     <div class="splitter" id="split1"></div>
 
     <section id="editorPane">
-      <div class="editor-toolbar" id="editorToolbar">
-        <span class="current-file" id="currentFile"></span>
-        <span class="save-state" id="saveState"></span>
-        <div class="spacer"></div>
-        <div class="fmt">
-          <button data-fmt="bold" title="Kalın (Ctrl+B)"><b>B</b></button>
-          <button data-fmt="italic" title="İtalik (Ctrl+I)"><i>I</i></button>
-          <button data-fmt="section" title="Bölüm">§</button>
-          <button data-fmt="itemize" title="Madde listesi">•≡</button>
-          <button data-fmt="enumerate" title="Numaralı liste">1≡</button>
-          <button data-fmt="math" title="Satır içi matematik">$x$</button>
-          <button data-fmt="equation" title="Denklem">∑</button>
-          <button data-fmt="figure" title="Şekil ekle">🖼</button>
-          <button data-fmt="table" title="Tablo ekle">▦</button>
-          <button data-fmt="cite" title="Kaynak göster">[1]</button>
-          <button data-fmt="ref" title="Etikete atıf">↗</button>
-          <button data-fmt="comment" title="Yorum satırı yap/kaldır (Ctrl+/)">%</button>
-          <button data-fmt="find" title="Bul / Değiştir (Ctrl+F / Ctrl+H)">🔍</button>
+      <div id="cmHost"></div>
+      <div id="edFind" class="hidden" role="search">
+        <div class="ef-row">
+          <button class="ef-toggle" id="efToggle" title="Değiştirmeyi aç / kapat (Ctrl+H)">▸</button>
+          <div class="ef-field">
+            <input id="efFind" type="text" placeholder="Bul" spellcheck="false" autocomplete="off">
+            <button class="ef-opt" id="efCase" title="Büyük/küçük harfe duyarlı (Alt+C)">Aa</button>
+            <button class="ef-opt" id="efWord" title="Yalnızca tam kelime (Alt+W)">ab|</button>
+            <button class="ef-opt" id="efRegex" title="Düzenli ifade (Alt+R)">.*</button>
+          </div>
+          <span id="efCount"></span>
+          <button class="pt-btn" id="efPrev" title="Önceki (Shift+Enter, Shift+F3)">↑</button>
+          <button class="pt-btn" id="efNext" title="Sonraki (Enter, F3)">↓</button>
+          <button class="pt-btn" id="efClose" title="Kapat (Esc)">Kapat</button>
+        </div>
+        <div class="ef-row hidden" id="efReplaceRow">
+          <span class="ef-indent"></span>
+          <div class="ef-field">
+            <input id="efReplace" type="text" placeholder="Değiştir" spellcheck="false" autocomplete="off">
+          </div>
+          <button class="pt-btn" id="efReplaceOne" title="Bu eşleşmeyi değiştir (Enter)">Değiştir</button>
+          <button class="pt-btn" id="efReplaceAll" title="Tümünü değiştir (Ctrl+Alt+Enter)">Tümünü değiştir</button>
         </div>
       </div>
-      <div id="cmHost"></div>
       <div id="imagePreview" class="hidden"></div>
       <div id="noFile" class="empty-state hidden">Soldan bir dosya seçin.</div>
     </section>
@@ -141,14 +131,15 @@
 
     <section id="pdfPane">
       <div class="pdf-toolbar">
-        <button class="status-chip" id="statusChip" title="Günlükleri ve hataları göster">Henüz derlenmedi</button>
+        <button class="status-chip" id="statusChip" title="Hataları ve günlüğü göster">Derlenmedi</button>
         <div class="spacer"></div>
-        <button class="icon-btn" id="btnSyncToPdf" title="İmlecin bulunduğu yeri PDF'te göster (Ctrl+.)">⇥ PDF</button>
-        <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnZoomOut" title="Uzaklaştır">−</button>
+        <button class="pt-btn" id="btnPdfFind" title="PDF içinde ara (PDF'e tıklayıp Ctrl+F)">Bul</button>
+        <button class="pt-btn" id="btnSyncToPdf" title="İmlecin yerini PDF'te göster (Ctrl+.)">Konuma git</button>
+        <span class="pt-rule"></span>
+        <button class="pt-btn" id="btnZoomOut" title="Uzaklaştır">−</button>
         <select id="zoomSelect" title="Yakınlaştırma">
-          <option value="page-width">Genişliğe sığdır</option>
-          <option value="page-fit">Sayfaya sığdır</option>
+          <option value="page-width">Genişlik</option>
+          <option value="page-fit">Sayfa</option>
           <option value="0.5">%50</option>
           <option value="0.75">%75</option>
           <option value="1">%100</option>
@@ -157,35 +148,40 @@
           <option value="2">%200</option>
           <option value="3">%300</option>
         </select>
-        <button class="icon-btn" id="btnZoomIn" title="Yakınlaştır">＋</button>
-        <span class="tb-sep"></span>
+        <button class="pt-btn" id="btnZoomIn" title="Yakınlaştır">+</button>
+        <span class="pt-rule"></span>
         <span class="page-info"><input id="pageInput" type="text" value="0"> / <span id="pageCount">0</span></span>
-        <span class="tb-sep"></span>
-        <button class="icon-btn" id="btnOpenPdfExternal" title="PDF'i varsayılan görüntüleyicide aç">↗</button>
-        <button class="icon-btn" id="btnDownloadPdf" title="PDF'i kaydet">⤓</button>
+        <span class="pt-rule"></span>
+        <button class="pt-btn" id="btnOpenPdfExternal" title="PDF'i varsayılan görüntüleyicide aç">Aç</button>
+        <button class="pt-btn" id="btnDownloadPdf" title="PDF'i kaydet">Kaydet</button>
       </div>
       <div class="pdf-body">
-        <div id="pdfContainer"><div id="pdfViewer"></div></div>
+        <div id="progressBar" class="hidden"></div>
+        <div id="pdfContainer" tabindex="0"><div id="pdfViewer"></div></div>
+        <div id="pdfFind" class="hidden">
+          <input id="pdfFindInput" type="text" placeholder="PDF'te ara" spellcheck="false">
+          <span id="pdfFindCount"></span>
+          <button class="pt-btn" id="pdfFindPrev" title="Önceki (Shift+Enter)">↑</button>
+          <button class="pt-btn" id="pdfFindNext" title="Sonraki (Enter)">↓</button>
+          <button class="pt-btn" id="pdfFindClose" title="Kapat (Esc)">Kapat</button>
+        </div>
         <div id="pdfEmpty" class="empty-state">
-          <div class="big">📄</div>
-          <div>PDF önizlemesi burada görünecek.</div>
-          <div class="muted">Derlemek için <kbd>Ctrl</kbd>+<kbd>S</kbd> ya da <b>Derle</b> düğmesine basın.</div>
+          <p>PDF burada görünecek.</p>
+          <p class="muted">Derlemek için <kbd>Ctrl</kbd> <kbd>S</kbd></p>
         </div>
         <div id="compileOverlay" class="hidden">
-          <div class="spinner"></div>
-          <div class="overlay-title">Derleniyor…</div>
           <pre id="liveOutput"></pre>
         </div>
         <div id="logsPanel" class="hidden">
           <div class="logs-head">
             <div class="tabs">
               <button class="tab active" data-tab="issues">Sorunlar</button>
-              <button class="tab" data-tab="rawlog">Ham günlük</button>
-              <button class="tab" data-tab="output">Derleme çıktısı</button>
+              <button class="tab" data-tab="rawlog">Günlük</button>
+              <button class="tab" data-tab="output">Çıktı</button>
             </div>
             <div class="spacer"></div>
-            <label class="check small"><input type="checkbox" id="showBadBoxes"> Kutu uyarılarını göster</label>
-            <button class="icon-btn" id="btnCloseLogs" title="Kapat">✕</button>
+            <label class="check small"><input type="checkbox" id="showBadBoxes"> Kutu uyarıları</label>
+            <button class="pt-btn" id="btnCloseLogs" title="Kapat">Kapat</button>
           </div>
           <div class="logs-body">
             <div id="tab-issues" class="tab-page"></div>
@@ -198,17 +194,25 @@
   </div>
 
   <footer class="statusbar">
-    <span id="sbEngine">Motor: —</span>
+    <span id="currentFile"></span>
+    <span id="saveState"></span>
     <span class="spacer"></span>
+    <span id="sbEngine"></span>
     <span id="sbEncoding"></span>
     <span id="sbCursor"></span>
+    <span class="font-label">Yazı</span>
+    <span class="font-ctl" title="Editör yazı boyutu (Ctrl+tekerlek, editördeyken Ctrl + / Ctrl − / Ctrl+0)">
+      <button id="fontDown" title="Küçült (Ctrl −)">−</button>
+      <button id="fontSize" title="Varsayılan boyuta dön (Ctrl+0)">15</button>
+      <button id="fontUp" title="Büyüt (Ctrl +)">+</button>
+    </span>
   </footer>
 </div>
 
 <div id="modalRoot"></div>
 <div id="contextMenu" class="menu hidden"></div>
 <div id="toasts"></div>
-<div id="dropOverlay" class="hidden"><div>Bırakın: dosyalar projeye eklenecek</div></div>
+<div id="dropOverlay" class="hidden"><div>Bırakın, dosyalar projeye eklenecek</div></div>
 
 <script src="vendor/codemirror/codemirror.js"></script>
 <script src="vendor/codemirror/stex.js"></script>

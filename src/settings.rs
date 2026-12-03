@@ -41,6 +41,10 @@ pub struct Settings {
     /// Elle belirtilen tectonic.exe; boşsa uygulamanın indirdiği kullanılır.
     pub tectonic_path: String,
     pub projects: HashMap<String, ProjectSettings>,
+    /// Hazır renk teması: "western" | "western-night" | "neutral-light" | "neutral-dark"
+    pub palette: String,
+    /// Kullanıcının değiştirdiği renkler (ör. "accent" -> "#9e1b1b")
+    pub colors: HashMap<String, String>,
 }
 
 impl Default for Settings {
@@ -59,6 +63,8 @@ impl Default for Settings {
             tex_bin_dir: String::new(),
             tectonic_path: String::new(),
             projects: HashMap::new(),
+            palette: String::new(),
+            colors: HashMap::new(),
         }
     }
 }
