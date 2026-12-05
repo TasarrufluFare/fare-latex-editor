@@ -15,7 +15,7 @@ kendi bilgisayarınızdaki klasörlerde durur ve internet olmadan da çalışabi
 Windows 10 veya 11 gerekir.
 
 1. **[Son sürümü indirin](../../releases/latest)**: sayfadaki *Assets* bölümünden
-   `Fare LaTeX Editor_..._x64-setup.exe` dosyasını indirin.
+   `Fare.LaTeX.Editor_..._x64-setup.exe` dosyasını indirin.
 2. İndirdiğiniz dosyayı çalıştırıp kurulumu tamamlayın. Yönetici izni gerekmez.
 3. Programı Başlat menüsünden ya da masaüstündeki **Fare LaTeX Editor** kısayolundan açın.
 
