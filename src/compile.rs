@@ -82,6 +82,57 @@ fn needs_unicode_engine(content: &str) -> bool {
     })
 }
 
+/// `\bibliography{...}` `\begin{document}`'ten önce yazılmışsa satır numarasını (1'den) döndürür.
+/// Preamble'da `.aux` henüz açık olmadığından `\bibdata` yazılmaz; BibTeX hiç çalışmaz
+/// ve tüm atıflar "?" olarak kalır.
+fn bibliography_in_preamble(content: &str) -> Option<u32> {
+    static BIB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\bibliography\s*\{").unwrap());
+    static BEGIN_DOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\begin\s*\{document\}").unwrap());
+    for (i, line) in content.lines().enumerate() {
+        let code = strip_tex_comment(line);
+        let doc_at = BEGIN_DOC.find(code).map(|m| m.start());
+        if let Some(m) = BIB.find(code) {
+            if doc_at.map_or(true, |d| m.start() < d) {
+                return Some(i as u32 + 1);
+            }
+        }
+        if doc_at.is_some() {
+            return None;
+        }
+    }
+    None
+}
+
+/// Satırın `%` yorumundan önceki kısmı (`\%` yorum sayılmaz).
+fn strip_tex_comment(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'%' => return &line[..i],
+            _ => i += 1,
+        }
+    }
+    line
+}
+
+fn bib_preamble_warning(content: &str, main_rel: &str) -> Option<LogEntry> {
+    let line = bibliography_in_preamble(content)?;
+    Some(LogEntry {
+        level: "warning".into(),
+        message: "\\bibliography{...} komutu \\begin{document}'ten önce (preamble'da) yazılmış. Bu konumda kaynakça \
+                  dosyası .aux'a kaydedilmez, BibTeX çalışmaz ve tüm atıflar \"?\" olarak görünür. Komutu belgenin \
+                  sonuna, kaynakçanın çıkmasını istediğiniz yere taşıyın (ör. \\bibliographystyle{IEEEtran} ile birlikte)."
+            .into(),
+        file: Some(main_rel.to_string()),
+        source: Some(main_rel.to_string()),
+        line: Some(line),
+        context: String::new(),
+        missing: None,
+    })
+}
+
 fn resolve_engine(req: &CompileRequest, info: &EngineInfo, content: &str, notes: &mut Vec<String>) -> Result<Engine, String> {
     let sys = info.system.clone().filter(|s| !s.engines.is_empty());
     let tec = info.tectonic.clone().map(PathBuf::from);
@@ -382,6 +433,10 @@ pub fn compile(emit: &dyn Fn(&str), state: &CompileState, info: &EngineInfo, req
         }
     }
     entries.extend(res.entries.drain(..));
+    if let Some(w) = bib_preamble_warning(&content, &main_rel) {
+        // Ardından gelen onlarca "Citation undefined" uyarısının asıl nedeni bu; en üstte göster
+        entries.insert(0, w);
+    }
     if res.log.contains("No pages of output") {
         // Boş belge: motorun (xdvipdfmx) anlaşılmaz hataları yerine açık bir mesaj göster
         entries.retain(|e| !e.message.contains("xdvipdfmx") && !e.message.contains("something bad happened"));
@@ -612,5 +667,21 @@ mod tests {
     fn unicode_detection() {
         assert!(needs_unicode_engine("\\usepackage{fontspec}"));
         assert!(!needs_unicode_engine("% \\usepackage{fontspec}\n\\usepackage{amsmath}"));
+    }
+
+    #[test]
+    fn bibliography_preamble_detection() {
+        // Preamble'da: uyar
+        assert_eq!(bibliography_in_preamble("\\documentclass{article}\n\\bibliography{refs}\n\\begin{document}\n\\end{document}"), Some(2));
+        // Aynı satırda \begin{document}'ten önce
+        assert_eq!(bibliography_in_preamble("\\bibliography{refs}\\begin{document}"), Some(1));
+        // Doğru konumda: uyarma
+        assert_eq!(bibliography_in_preamble("\\documentclass{article}\n\\begin{document}\nx\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}"), None);
+        assert_eq!(bibliography_in_preamble("\\begin{document}\\bibliography{refs}"), None);
+        // Yorum satırı, \bibliographystyle ve \%
+        assert_eq!(bibliography_in_preamble("% \\bibliography{refs}\n\\bibliographystyle{plain} 100\\% \\bibliography{x}\n\\begin{document}"), Some(2));
+        assert_eq!(bibliography_in_preamble("\\bibliographystyle{plain} % \\bibliography{x}\n\\begin{document}"), None);
+        // biblatex'in \addbibresource'u preamble'da olmalı: uyarma
+        assert_eq!(bibliography_in_preamble("\\usepackage{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}"), None);
     }
 }
