@@ -193,6 +193,11 @@ pub fn import_into(root: &Path, target_rel: &str, paths: &[String]) -> Result<Ve
         if dst == src {
             continue;
         }
+        // Klasörü kendi içine kopyalamak sonsuz döngüye girer (A -> proje\A -> proje\A\proje\A ...)
+        let (s, d) = (slash(&src).to_lowercase(), slash(&dst).to_lowercase());
+        if src.is_dir() && d.starts_with(&format!("{}/", s.trim_end_matches('/'))) {
+            return Err(format!("'{}' klasörü kendi içine kopyalanamaz.", name.to_string_lossy()));
+        }
         copy_recursive(&src, &dst)?;
         added.push(dst.strip_prefix(root).map(slash).unwrap_or_default());
     }
@@ -216,6 +221,9 @@ fn unique_dir(parent: &Path, name: &str) -> PathBuf {
     }
     p
 }
+
+const ZIP_MAX_FILE: u64 = 1 << 30;
+const ZIP_MAX_TOTAL: u64 = 4 << 30;
 
 /// Bir zip arşivini yeni bir proje klasörüne açar (Overleaf "Proje yükle" gibi).
 pub fn import_zip(zip_path: &Path, projects_dir: &Path) -> Result<PathBuf, String> {
@@ -247,27 +255,39 @@ pub fn import_zip(zip_path: &Path, projects_dir: &Path) -> Result<PathBuf, Strin
     let dest = unique_dir(projects_dir, &stem);
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
 
-    for i in 0..zip.len() {
-        let mut e = zip.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = e.enclosed_name() else { continue };
-        if name.components().any(|c| is_hidden(&c.as_os_str().to_string_lossy())) {
-            continue;
-        }
-        let rel: PathBuf = if strip { name.components().skip(1).collect() } else { name.to_path_buf() };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let out = dest.join(&rel);
-        if e.is_dir() {
-            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-        } else {
-            if let Some(p) = out.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    let extracted = (|| -> Result<(), String> {
+        let mut total = 0u64;
+        for i in 0..zip.len() {
+            let mut e = zip.by_index(i).map_err(|e| e.to_string())?;
+            let Some(name) = e.enclosed_name() else { continue };
+            if name.components().any(|c| is_hidden(&c.as_os_str().to_string_lossy())) {
+                continue;
             }
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            std::fs::write(&out, &buf).map_err(|e| e.to_string())?;
+            let rel: PathBuf = if strip { name.components().skip(1).collect() } else { name.to_path_buf() };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out = dest.join(&rel);
+            if e.is_dir() {
+                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(p) = out.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                let mut f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+                // Sınırı aşan arşiv (zip bombası) belleği/diski doldurmasın
+                let n = std::io::copy(&mut (&mut e).take(ZIP_MAX_FILE + 1), &mut f).map_err(|e| e.to_string())?;
+                total += n;
+                if n > ZIP_MAX_FILE || total > ZIP_MAX_TOTAL {
+                    return Err("Zip arşivi çok büyük açılıyor (dosya başına 1 GB, toplam 4 GB sınırı).".into());
+                }
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = extracted {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(e);
     }
     Ok(dest)
 }
@@ -552,6 +572,25 @@ pub fn create_project(parent: &Path, name: &str, template: &str) -> Result<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_cannot_be_copied_into_itself() {
+        let base = std::env::temp_dir().join(format!("localtex-selfcopy-{}", std::process::id()));
+        let proj = base.join("proje");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("a.tex"), "x").unwrap();
+        // Üst klasörü (içinde proje olan) projeye bırakmak: base -> proje/base sonsuz döngü olurdu
+        let err = import_into(&proj, "", &[base.to_string_lossy().to_string()]);
+        assert!(err.is_err(), "kendi içine kopyalama reddedilmeli");
+        assert!(!proj.join(base.file_name().unwrap()).exists());
+        // Sıradan bir dış klasör kopyalanabilir
+        let other = std::env::temp_dir().join(format!("localtex-other-{}", std::process::id()));
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("b.tex"), "y").unwrap();
+        assert!(import_into(&proj, "", &[other.to_string_lossy().to_string()]).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&other);
+    }
 
     #[test]
     fn roundtrip_encodings() {

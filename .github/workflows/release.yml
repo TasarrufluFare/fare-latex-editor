@@ -22,6 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Etiket Cargo.toml / tauri.conf.json ile aynı değilse uygulama kendini eski sanır ve her açılışta güncelleme önerir
+      - name: Etiket sürüm numarasıyla aynı mı?
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          for f in Cargo.toml tauri.conf.json; do
+            grep -Eq "^[[:space:]]*\"?version\"?[[:space:]]*[:=][[:space:]]*\"$v\"" "$f" || { echo "::error::$f içindeki version, etiketle ($v) aynı değil"; exit 1; }
+          done
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2

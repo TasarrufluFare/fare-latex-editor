@@ -151,6 +151,54 @@ pub fn http_agent() -> ureq::Agent {
         .build()
 }
 
+/// `canonicalize`'ın verdiği `\\?\` önekini kaldırır; ağ yollarını (`\\?\UNC\sunucu\paylaşım`) `\\sunucu\paylaşım` yapar.
+pub fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// `url`'yi `path` dosyasına indirir. Yarıda kalmış indirmeyi (Content-Length'ten az) hata sayar ve dosyayı siler.
+/// `progress(indirilen, toplam)` en fazla ~150 ms'de bir çağrılır.
+pub fn download_to(url: &str, path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let resp = http_agent().get(url).call().map_err(|e| format!("İndirilemedi: {e}"))?;
+    let total: u64 = resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut reader = resp.into_reader();
+    let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let (mut buf, mut done) = (vec![0u8; 64 * 1024], 0u64);
+    let mut last = std::time::Instant::now();
+    let result = (|| -> Result<(), String> {
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("İndirme kesildi: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            done += n as u64;
+            if last.elapsed().as_millis() > 150 {
+                progress(done, total);
+                last = std::time::Instant::now();
+            }
+        }
+        if total > 0 && done != total {
+            return Err("İndirme yarıda kaldı; yeniden deneyin.".into());
+        }
+        progress(done, total);
+        Ok(())
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
 /// PATH içinde bir çalıştırılabilir dosya arar.
 pub fn which(exe: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -173,6 +221,13 @@ mod tests {
         assert!(safe_join(root, "../x.tex").is_err());
         assert!(safe_join(root, "a/../../x").is_err());
         assert_eq!(safe_join(root, "a/b.tex").unwrap(), Path::new("C:/proj/a/b.tex"));
+    }
+
+    #[test]
+    fn verbatim_prefix() {
+        assert_eq!(strip_verbatim(Path::new(r"\\?\C:\Users\X")), Path::new(r"C:\Users\X"));
+        assert_eq!(strip_verbatim(Path::new(r"\\?\UNC\nas\paylasim\proje")), Path::new(r"\\nas\paylasim\proje"));
+        assert_eq!(strip_verbatim(Path::new(r"D:\a")), Path::new(r"D:\a"));
     }
 
     #[test]

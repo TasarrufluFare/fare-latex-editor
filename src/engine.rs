@@ -3,7 +3,6 @@
 use crate::settings::Settings;
 use crate::util::{bin_dir, http_agent, no_window, which};
 use serde::Serialize;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -197,30 +196,13 @@ pub fn install_tectonic(app: &dyn Fn(Progress)) -> Result<String, String> {
     let url = latest_tectonic_url();
     emit(app, "download", "Tectonic indiriliyor…", 0, 0);
 
-    let resp = http_agent()
-        .get(&url)
-        .call()
-        .map_err(|e| format!("İndirme başarısız: {e}. İnternet bağlantınızı kontrol edin."))?;
-    let total: u64 = resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let mut reader = resp.into_reader();
     let zip_path = bin_dir().join("tectonic-download.zip");
-    let mut file = std::fs::File::create(&zip_path).map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done: u64 = 0;
-    let mut last_emit = std::time::Instant::now();
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("İndirme kesildi: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        done += n as u64;
-        if last_emit.elapsed().as_millis() > 150 {
-            emit(app, "download", "Tectonic indiriliyor…", done, total);
-            last_emit = std::time::Instant::now();
-        }
-    }
-    drop(file);
+    let (mut done, mut total) = (0u64, 0u64);
+    crate::util::download_to(&url, &zip_path, |d, t| {
+        (done, total) = (d, t);
+        emit(app, "download", "Tectonic indiriliyor…", d, t);
+    })
+    .map_err(|e| format!("{e} İnternet bağlantınızı kontrol edin."))?;
     emit(app, "extract", "Arşiv açılıyor…", done, total);
 
     let f = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;

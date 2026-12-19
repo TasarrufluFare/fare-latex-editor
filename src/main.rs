@@ -2,12 +2,14 @@
 
 mod compile;
 mod engine;
+mod git;
 mod logparse;
 mod packages;
 mod project;
 mod settings;
 mod synctex;
 mod texsupport;
+mod update;
 mod util;
 
 use compile::{CompileRequest, CompileResult, CompileState};
@@ -22,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
-use util::{no_window, slash};
+use util::no_window;
 
 #[derive(Default)]
 struct AppState {
@@ -211,7 +213,7 @@ fn open_project(state: State<AppState>, path: String) -> R<ProjectInfo> {
     if !root.is_dir() {
         return Err(format!("Klasör bulunamadı: {path}"));
     }
-    let root = std::fs::canonicalize(&root).map(|p| PathBuf::from(slash(&p).trim_start_matches("//?/").replace('/', "\\"))).unwrap_or(root);
+    let root = std::fs::canonicalize(&root).map(|p| util::strip_verbatim(&p)).unwrap_or(root);
     let root_s = root.to_string_lossy().to_string();
     let name = root.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| root_s.clone());
     let candidates = project::main_candidates(&root);
@@ -307,6 +309,11 @@ fn path_exists(path: String) -> bool {
 
 #[tauri::command]
 fn open_path(path: String) -> R<()> {
+    // explorer.exe bir programa verilirse onu çalıştırır; yalnızca klasör ve belge açılsın
+    const RUNNABLE: &[&str] = &["exe", "com", "bat", "cmd", "ps1", "msi", "scr", "lnk", "vbs", "vbe", "js", "jse", "wsf", "hta", "cpl", "reg", "jar"];
+    if Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| RUNNABLE.iter().any(|r| r.eq_ignore_ascii_case(e))) {
+        return Err("Çalıştırılabilir dosyalar bu yolla açılamaz.".into());
+    }
     no_window(&mut Command::new("explorer")).arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -322,231 +329,6 @@ fn open_url(url: String) -> R<()> {
         return Err("Geçersiz adres".into());
     }
     no_window(&mut Command::new("rundll32")).args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-// ---------------------------------------------------------------- Git
-
-/// Sistemdeki git'i proje klasöründe çalıştırır. GitHub girişini Git Credential Manager kendi penceresiyle sorar.
-#[tauri::command]
-async fn git(root: String, args: Vec<String>) -> R<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let out = no_window(&mut Command::new("git"))
-            .arg("-C").arg(&root)
-            .args(["-c", "core.quotepath=false"])
-            .args(&args)
-            // Konsol yok: parola istemi takılıp kalmasın, hata versin
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|_| "Git bulunamadı. Git for Windows'u kurun: https://git-scm.com".to_string())?;
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        if out.status.success() {
-            return Ok(stdout);
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() { stdout.trim().to_string() } else { stderr })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// `git credential fill|reject` ile GitHub kimliğini sorar ya da geçersiz diye bildirir.
-fn git_credential(action: &str, input: &[u8]) -> R<Vec<u8>> {
-    use std::io::Write;
-    let mut child = no_window(&mut Command::new("git"))
-        .args(["credential", action])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Git bulunamadı. Git for Windows'u kurun: https://git-scm.com".to_string())?;
-    child.stdin.take().unwrap().write_all(input).map_err(|e| e.to_string())?;
-    Ok(child.wait_with_output().map_err(|e| e.to_string())?.stdout)
-}
-
-/// GitHub'da yeni depo açar ve klonlama adresini döndürür. Jetonu Git Credential Manager verir
-/// (kayıtlı giriş yoksa kendi giriş penceresini açar); jeton arayüze hiç gitmez.
-#[tauri::command]
-async fn github_create_repo(name: String, private: bool, description: String) -> R<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cred = git_credential("fill", b"protocol=https\nhost=github.com\n\n")?;
-        let text = String::from_utf8_lossy(&cred);
-        let token = text
-            .lines()
-            .find_map(|l| l.strip_prefix("password="))
-            .ok_or("GitHub girişi yapılamadı. Giriş penceresi açılmadıysa Git for Windows'u yeniden kurun.")?;
-        let res = util::http_agent()
-            .post("https://api.github.com/user/repos")
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Accept", "application/vnd.github+json")
-            .send_json(serde_json::json!({ "name": name, "private": private, "description": description }));
-        match res {
-            Ok(r) => {
-                let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
-                v["clone_url"].as_str().map(String::from).ok_or_else(|| "GitHub beklenmeyen bir yanıt verdi.".into())
-            }
-            Err(ureq::Error::Status(code, r)) => {
-                let v: serde_json::Value = r.into_json().unwrap_or_default();
-                let msg = v["errors"][0]["message"].as_str().or(v["message"].as_str()).unwrap_or("").to_string();
-                Err(match code {
-                    401 => {
-                        // Kayıtlı giriş geçersiz: unut ki bir sonraki denemede yeniden sorulsun
-                        let _ = git_credential("reject", &cred);
-                        "GitHub girişi geçersiz ya da süresi dolmuş. Yeniden deneyin; giriş penceresi açılacak.".into()
-                    }
-                    422 if msg.contains("already exists") => "Hesabınızda bu adla bir depo zaten var. Başka bir ad seçin.".into(),
-                    _ => format!("GitHub depoyu oluşturamadı ({code}): {msg}"),
-                })
-            }
-            Err(e) => Err(format!("GitHub'a bağlanılamadı: {e}")),
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-// ---------------------------------------------------------------- Güncelleme
-
-const RELEASES_API: &str = "https://api.github.com/repos/TasarrufluFare/fare-latex-editor/releases/latest";
-const RELEASE_DOWNLOAD: &str = "https://github.com/TasarrufluFare/fare-latex-editor/releases/download/";
-
-#[derive(Serialize)]
-struct UpdateInfo {
-    version: String,
-    current: String,
-    notes: String,
-    url: String,
-    size: u64,
-}
-
-/// "v1.0.10" -> [1, 0, 10]; Vec karşılaştırması sürüm sırasını verir.
-fn version_parts(s: &str) -> Vec<u64> {
-    s.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect()
-}
-
-/// GitHub'daki son sürüm bu sürümden yeniyse bilgisini döndürür.
-#[tauri::command]
-async fn check_update() -> R<Option<UpdateInfo>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        // Geliştirme kopyasından (target\...) çalışırken güncelleme önerme
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        if exe.components().any(|c| c.as_os_str() == "target") {
-            return Ok(None);
-        }
-        let v: serde_json::Value = util::http_agent()
-            .get(RELEASES_API)
-            .set("Accept", "application/vnd.github+json")
-            .call()
-            .map_err(|e| e.to_string())?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        let tag = v["tag_name"].as_str().unwrap_or("");
-        let current = env!("CARGO_PKG_VERSION");
-        if version_parts(tag) <= version_parts(current) {
-            return Ok(None);
-        }
-        let assets = v["assets"].as_array().cloned().unwrap_or_default();
-        let Some(a) = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with("-setup.exe"))) else {
-            return Ok(None); // kurulum dosyası henüz yüklenmemiş
-        };
-        Ok(Some(UpdateInfo {
-            version: tag.trim_start_matches('v').to_string(),
-            current: current.to_string(),
-            notes: v["body"].as_str().unwrap_or("").to_string(),
-            url: a["browser_download_url"].as_str().unwrap_or("").to_string(),
-            size: a["size"].as_u64().unwrap_or(0),
-        }))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Kurulum dosyasını indirir, uygulama kapandıktan sonra sessizce kurup yeni sürümü açacak
-/// bir PowerShell sürecini başlatır ve uygulamayı kapatır.
-#[tauri::command]
-async fn install_update(app: AppHandle, url: String) -> R<()> {
-    use std::io::{Read, Write};
-    // shortcut: kurulum dosyasının imzası denetlenmiyor, yalnızca bu deponun HTTPS indirme adresine güveniliyor;
-    // imzalı sürüm yayımlanınca tauri-plugin-updater'a geçilebilir
-    if !url.starts_with(RELEASE_DOWNLOAD) || !url.ends_with("-setup.exe") {
-        return Err("Geçersiz güncelleme adresi.".into());
-    }
-    let progress = app.clone();
-    let setup = tauri::async_runtime::spawn_blocking(move || -> R<PathBuf> {
-        let resp = util::http_agent().get(&url).call().map_err(|e| format!("İndirilemedi: {e}"))?;
-        let total: u64 = resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
-        let path = std::env::temp_dir().join("FareLatexEditor-setup.exe");
-        let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        let mut reader = resp.into_reader();
-        let (mut buf, mut done, mut last) = (vec![0u8; 64 * 1024], 0u64, 0u64);
-        loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("İndirme kesildi: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            done += n as u64;
-            if done - last >= 256 * 1024 {
-                last = done;
-                let _ = progress.emit("update-progress", (done, total));
-            }
-        }
-        if total > 0 && done != total {
-            return Err("İndirme yarıda kaldı; yeniden deneyin.".into());
-        }
-        Ok(path)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let utf16: Vec<u8> = update_script(&setup).encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    use base64::Engine;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    no_window(&mut Command::new("powershell"))
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded])
-        .spawn()
-        .map_err(|e| format!("Kurulum başlatılamadı: {e}"))?;
-    let st = app.state::<AppState>();
-    compile::cancel(&st.compile);
-    app.exit(0);
-    Ok(())
-}
-
-/// Uygulama kapandıktan sonra kurulumu sessizce çalıştırıp yeni sürümü, kurulumun yazdığı konumdan açan betik.
-fn update_script(setup: &Path) -> String {
-    let q = |s: String| s.replace('\'', "''");
-    format!(
-        "Start-Sleep -Seconds 2\n\
-         Start-Process -FilePath '{setup}' -ArgumentList '/S' -Wait\n\
-         $u = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | \
-           Where-Object {{ $_.DisplayName -eq 'Fare LaTeX Editor' }} | Select-Object -First 1\n\
-         $exe = if ($u -and $u.DisplayIcon) {{ ($u.DisplayIcon -replace '\"', '') -replace ',\\d+$', '' }} \
-           else {{ Join-Path $env:LOCALAPPDATA 'Fare LaTeX Editor\\fare-latex-editor.exe' }}\n\
-         if (Test-Path $exe) {{ Start-Process -FilePath $exe }}",
-        setup = q(setup.to_string_lossy().into_owned()),
-    )
-}
-
-#[cfg(test)]
-mod update_tests {
-    use super::*;
-
-    #[test]
-    fn version_order() {
-        assert!(version_parts("v1.0.10") > version_parts("1.0.9"));
-        assert!(version_parts("v1.1.0") > version_parts("1.0.99"));
-        assert!(version_parts("v1.0.1") == version_parts("1.0.1"));
-        assert!(version_parts("") < version_parts("0.0.1")); // etiket yoksa güncelleme önerilmez
-    }
-
-    /// Betiği diske yazar; PowerShell ayrıştırıcısıyla denetlemek için: cargo test -- --ignored
-    #[test]
-    #[ignore]
-    fn write_update_script() {
-        let s = update_script(Path::new(r"C:\Users\Ali'nin Bilgisayarı\AppData\Local\Temp\FareLatexEditor-setup.exe"));
-        std::fs::write(std::env::temp_dir().join("fare-update-script.ps1"), format!("\u{feff}{s}")).unwrap();
-    }
 }
 
 // ---------------------------------------------------------------- Derleme
@@ -585,7 +367,7 @@ fn clean_build(root: String) {
 #[tauri::command]
 fn read_pdf(path: String) -> R<tauri::ipc::Response> {
     let p = PathBuf::from(&path);
-    if !p.starts_with(util::builds_dir()) && p.extension().map(|e| e != "pdf").unwrap_or(true) {
+    if p.extension().map(|e| !e.eq_ignore_ascii_case("pdf")).unwrap_or(true) {
         return Err("Geçersiz PDF yolu".into());
     }
     let bytes = std::fs::read(&p).map_err(|e| format!("PDF okunamadı: {e}"))?;
@@ -699,7 +481,7 @@ fn cli_compile(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let root = std::fs::canonicalize(&root).map(|p| PathBuf::from(slash(&p).trim_start_matches("//?/").replace('/', "\\"))).unwrap_or(root);
+    let root = std::fs::canonicalize(&root).map(|p| util::strip_verbatim(&p)).unwrap_or(root);
     let main_file = args.get(1).cloned().unwrap_or_else(|| project::main_candidates(&root).first().cloned().unwrap_or_default());
     let compiler = args.get(2).cloned().unwrap_or_else(|| "auto".into());
     let settings = Settings::load();
@@ -841,10 +623,11 @@ fn main() {
             open_path,
             reveal_path,
             open_url,
-            git,
-            github_create_repo,
-            check_update,
-            install_update,
+            git::git,
+            git::git_status,
+            git::github_create_repo,
+            update::check_update,
+            update::install_update,
             compile,
             cancel_compile,
             clean_build,
