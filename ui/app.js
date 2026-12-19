@@ -1368,7 +1368,7 @@ function onCompileOutput(text) {
   app.outputLog += text;
   const live = $('#liveOutput');
   const lines = text.split('\n').filter((l) => l.trim());
-  for (const l of lines) live.prepend(h('div', {}, l));
+  for (const l of lines) live.prepend(h('div', l.startsWith('!') ? { class: 'err' } : {}, l));
   while (live.childNodes.length > 8) live.lastChild.remove();
   const out = $('#tab-output');
   if (!out.classList.contains('hidden')) { out.textContent = app.outputLog; }
