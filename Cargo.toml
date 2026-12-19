@@ -1,6 +1,6 @@
 [package]
 name = "fare-latex-editor"
-version = "1.0.2"
+version = "1.0.3"
 description = "Fare LaTeX Editor - Yerel LaTeX editörü (Overleaf alternatifi)"
 edition = "2021"
 default-run = "fare-latex-editor"
