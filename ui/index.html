@@ -25,6 +25,7 @@
       <button class="btn primary" id="btnNewProject">Yeni proje</button>
       <button class="btn" id="btnImportZip">Zip'ten içe aktar</button>
       <button class="btn" id="btnOpenFolder">Klasör aç</button>
+      <button class="btn" id="btnClone">GitHub'dan aç</button>
     </div>
     <p class="engine-line" id="engineCard"></p>
 
@@ -43,6 +44,7 @@
   <header class="topbar">
     <button class="tb-btn" id="btnHome" title="Projeler listesine dön">Projeler</button>
     <button class="tb-btn" id="btnToggleSidebar" title="Dosya panelini gizle / göster (Ctrl+Shift+E)">Dosyalar</button>
+    <button class="tb-btn" id="btnGitView" title="Kaynak denetimi: commit, GitHub ile eşitle (Ctrl+Shift+G)">Git</button>
     <span class="tb-rule"></span>
     <div class="project-title" id="projectName"></div>
     <div class="spacer"></div>
@@ -96,6 +98,7 @@
         <button class="outline-head" id="outlineToggle">Ana hat</button>
         <div id="outline"></div>
       </div>
+      <div id="gitPanel"></div>
     </aside>
     <div class="splitter" id="split1"></div>
 

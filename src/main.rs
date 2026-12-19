@@ -324,6 +324,88 @@ fn open_url(url: String) -> R<()> {
     no_window(&mut Command::new("rundll32")).args(["url.dll,FileProtocolHandler", &url]).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------- Git
+
+/// Sistemdeki git'i proje klasöründe çalıştırır. GitHub girişini Git Credential Manager kendi penceresiyle sorar.
+#[tauri::command]
+async fn git(root: String, args: Vec<String>) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = no_window(&mut Command::new("git"))
+            .arg("-C").arg(&root)
+            .args(["-c", "core.quotepath=false"])
+            .args(&args)
+            // Konsol yok: parola istemi takılıp kalmasın, hata versin
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| "Git bulunamadı. Git for Windows'u kurun: https://git-scm.com".to_string())?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if out.status.success() {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() { stdout.trim().to_string() } else { stderr })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// `git credential fill|reject` ile GitHub kimliğini sorar ya da geçersiz diye bildirir.
+fn git_credential(action: &str, input: &[u8]) -> R<Vec<u8>> {
+    use std::io::Write;
+    let mut child = no_window(&mut Command::new("git"))
+        .args(["credential", action])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Git bulunamadı. Git for Windows'u kurun: https://git-scm.com".to_string())?;
+    child.stdin.take().unwrap().write_all(input).map_err(|e| e.to_string())?;
+    Ok(child.wait_with_output().map_err(|e| e.to_string())?.stdout)
+}
+
+/// GitHub'da yeni depo açar ve klonlama adresini döndürür. Jetonu Git Credential Manager verir
+/// (kayıtlı giriş yoksa kendi giriş penceresini açar); jeton arayüze hiç gitmez.
+#[tauri::command]
+async fn github_create_repo(name: String, private: bool, description: String) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cred = git_credential("fill", b"protocol=https\nhost=github.com\n\n")?;
+        let text = String::from_utf8_lossy(&cred);
+        let token = text
+            .lines()
+            .find_map(|l| l.strip_prefix("password="))
+            .ok_or("GitHub girişi yapılamadı. Giriş penceresi açılmadıysa Git for Windows'u yeniden kurun.")?;
+        let res = util::http_agent()
+            .post("https://api.github.com/user/repos")
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Accept", "application/vnd.github+json")
+            .send_json(serde_json::json!({ "name": name, "private": private, "description": description }));
+        match res {
+            Ok(r) => {
+                let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
+                v["clone_url"].as_str().map(String::from).ok_or_else(|| "GitHub beklenmeyen bir yanıt verdi.".into())
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let v: serde_json::Value = r.into_json().unwrap_or_default();
+                let msg = v["errors"][0]["message"].as_str().or(v["message"].as_str()).unwrap_or("").to_string();
+                Err(match code {
+                    401 => {
+                        // Kayıtlı giriş geçersiz: unut ki bir sonraki denemede yeniden sorulsun
+                        let _ = git_credential("reject", &cred);
+                        "GitHub girişi geçersiz ya da süresi dolmuş. Yeniden deneyin; giriş penceresi açılacak.".into()
+                    }
+                    422 if msg.contains("already exists") => "Hesabınızda bu adla bir depo zaten var. Başka bir ad seçin.".into(),
+                    _ => format!("GitHub depoyu oluşturamadı ({code}): {msg}"),
+                })
+            }
+            Err(e) => Err(format!("GitHub'a bağlanılamadı: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ---------------------------------------------------------------- Derleme
 
 #[tauri::command]
@@ -616,6 +698,8 @@ fn main() {
             open_path,
             reveal_path,
             open_url,
+            git,
+            github_create_repo,
             compile,
             cancel_compile,
             clean_build,
